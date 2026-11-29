@@ -2554,6 +2554,37 @@
     return tsOf(row && row.updatedAt) || tsOf(row && row.at) || 0;
   }
 
+  /** Watchlist / Demnächst / video lists: newest `at` first; tie-break id; rows without `at` last. */
+  const LIST_ORDER_BY_AT_KEYS = new Set(["watchlist", "queue", "videoWatchlist", "videoQueue"]);
+
+  function sortListRowsByAt(rows) {
+    const arr = Array.isArray(rows) ? rows : [];
+    const withAt = [];
+    const withoutAt = [];
+    arr.forEach((row) => {
+      if (!row) return;
+      const at = Number(row.at);
+      if (Number.isFinite(at) && at > 0) withAt.push({ row, at });
+      else withoutAt.push(row);
+    });
+    withAt.sort((a, b) => {
+      if (b.at !== a.at) return b.at - a.at;
+      const ida = a.row.id != null ? String(a.row.id) : "";
+      const idb = b.row.id != null ? String(b.row.id) : "";
+      return ida.localeCompare(idb);
+    });
+    withoutAt.sort((a, b) => {
+      const ida = a && a.id != null ? String(a.id) : "";
+      const idb = b && b.id != null ? String(b.id) : "";
+      return ida.localeCompare(idb);
+    });
+    return withAt.map((x) => x.row).concat(withoutAt);
+  }
+
+  function listFilmsFromRowsSorted(rows) {
+    return listFilmsFromRows(sortListRowsByAt(rows));
+  }
+
   function applyListTombstones(list, kind, lookup) {
     return (Array.isArray(list) ? list : []).filter((row) => {
       if (!row || row.deleted) return false;
@@ -2700,6 +2731,7 @@
     listKeys.forEach((k) => {
       const kind = SYNC_LIST_TOMBSTONE_KIND[k] || k;
       out[k] = applyListTombstones(out[k], kind, tombLookup);
+      if (LIST_ORDER_BY_AT_KEYS.has(k)) out[k] = sortListRowsByAt(out[k]);
     });
     out.known = mergeKnownMaps(a.known, b.known);
     out.ratings = applyRatingsTombstones(mergeRatings(a.ratings, b.ratings), tombLookup);
@@ -8276,7 +8308,7 @@
   }
 
   function renderWatchRows() {
-    return watchlistFilms().map((film) => renderListRow(film, {
+    return listFilmsFromRowsSorted(watchlist()).map((film) => renderListRow(film, {
       swipeMode: "watch",
       watchlistFlash: state.highlightWatchlistId === filmId(film),
     })).join("");
@@ -8298,12 +8330,12 @@
       const rows = renderQueueRows();
       list.innerHTML = rows || `<p class="hint">Noch nichts unter Demnächst.</p>`;
       observeListPostersSoon(list);
-      enrichListCast(queueFilms());
+      enrichListCast(listFilmsFromRowsSorted(queue()));
     } else {
       const rows = renderWatchRows();
       list.innerHTML = rows || `<p class="hint">Noch nichts auf der Watchlist.</p>`;
       observeListPostersSoon(list);
-      enrichListCast(watchlistFilms());
+      enrichListCast(listFilmsFromRowsSorted(watchlist()));
     }
     if (scrollTop) {
       list.scrollTop = scrollTop;
@@ -10591,7 +10623,7 @@
   }
 
   function renderQueueRows() {
-    return queueFilms().map((film) => renderListRow(film, { swipeMode: "queue" })).join("");
+    return listFilmsFromRowsSorted(queue()).map((film) => renderListRow(film, { swipeMode: "queue" })).join("");
   }
 
   function renderQueueTab() {
@@ -11131,7 +11163,7 @@
   }
 
   function renderVideoWatchTab() {
-    let videos = videoWatchlist();
+    let videos = sortListRowsByAt(videoWatchlist());
     if (state.videoSearchOpen && state.videoSearch) {
       videos = filterVideosBySearch(videos);
     }
@@ -11163,7 +11195,7 @@
   }
 
   function renderVideoQueueTab() {
-    let videos = videoQueue();
+    let videos = sortListRowsByAt(videoQueue());
     if (state.videoSearchOpen && state.videoSearch) {
       videos = filterVideosBySearch(videos);
     }

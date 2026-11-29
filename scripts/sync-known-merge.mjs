@@ -143,6 +143,32 @@ function rowListTs(row) {
   return tsOf(row && row.updatedAt) || tsOf(row && row.at) || 0;
 }
 
+const LIST_ORDER_BY_AT_KEYS = new Set(["watchlist", "queue", "videoWatchlist", "videoQueue"]);
+
+export function sortListRowsByAt(rows) {
+  const arr = Array.isArray(rows) ? rows : [];
+  const withAt = [];
+  const withoutAt = [];
+  arr.forEach((row) => {
+    if (!row) return;
+    const at = Number(row.at);
+    if (Number.isFinite(at) && at > 0) withAt.push({ row, at });
+    else withoutAt.push(row);
+  });
+  withAt.sort((a, b) => {
+    if (b.at !== a.at) return b.at - a.at;
+    const ida = a.row.id != null ? String(a.row.id) : "";
+    const idb = b.row.id != null ? String(b.row.id) : "";
+    return ida.localeCompare(idb);
+  });
+  withoutAt.sort((a, b) => {
+    const ida = a && a.id != null ? String(a.id) : "";
+    const idb = b && b.id != null ? String(b.id) : "";
+    return ida.localeCompare(idb);
+  });
+  return withAt.map((x) => x.row).concat(withoutAt);
+}
+
 export function applyListTombstones(list, kind, lookup) {
   return (Array.isArray(list) ? list : []).filter((row) => {
     if (!row || row.deleted) return false;
@@ -177,6 +203,7 @@ export function mergeProfileBags(localBag, remoteBag) {
   listKeys.forEach((k) => {
     const kind = SYNC_LIST_TOMBSTONE_KIND[k] || k;
     out[k] = applyListTombstones(out[k], kind, tombLookup);
+    if (LIST_ORDER_BY_AT_KEYS.has(k)) out[k] = sortListRowsByAt(out[k]);
   });
   out.known = mergeKnownMaps(a.known, b.known);
   out.ratings = a.ratings || b.ratings || {};
