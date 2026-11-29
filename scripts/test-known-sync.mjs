@@ -5,6 +5,7 @@ import {
   mergeKnownMaps,
   mergeProfileBags,
   normalizeKnownMap,
+  sortListRowsByAt,
 } from "./sync-known-merge.mjs";
 
 const THROWAWAY_USER = "u-cinex-sync-test-ce33";
@@ -192,6 +193,57 @@ test("broken persisted liveIdSet object does not throw actor id match", () => {
   const clean = sanitizeActorFilter(actor);
   assert.equal(clean.liveIdSet, undefined);
   assert.equal(clean.name, "Tom Hanks");
+});
+
+test("two-device merge: watchlist and queue order by at desc regardless of local order", () => {
+  const local = {
+    watchlist: [
+      { id: "t1", at: 100 },
+      { id: "t2", at: 300 },
+      { id: "t3", at: 200 },
+    ],
+    queue: [
+      { id: "t9", at: 50 },
+      { id: "t8", at: 500 },
+    ],
+    videoWatchlist: [{ id: "v-a", at: 10 }, { id: "v-b", at: 20 }],
+  };
+  const remote = {
+    watchlist: [
+      { id: "t3", at: 200 },
+      { id: "t4", at: 400 },
+      { id: "t1", at: 100 },
+    ],
+    queue: [
+      { id: "t8", at: 500 },
+      { id: "t7", at: 500 },
+      { id: "t9", at: 50 },
+    ],
+    videoQueue: [{ id: "v-z", at: 30 }, { id: "v-y", at: 15 }],
+  };
+  const mergedAB = mergeProfileBags(local, remote);
+  const mergedBA = mergeProfileBags(remote, local);
+  const watchIds = ["t4", "t2", "t3", "t1"];
+  assert.deepEqual(mergedAB.watchlist.map((r) => r.id), watchIds);
+  assert.deepEqual(mergedBA.watchlist.map((r) => r.id), watchIds);
+  const queueIds = ["t7", "t8", "t9"];
+  assert.deepEqual(mergedAB.queue.map((r) => r.id), queueIds);
+  assert.deepEqual(mergedBA.queue.map((r) => r.id), queueIds);
+  assert.deepEqual(mergedAB.videoWatchlist.map((r) => r.id), ["v-b", "v-a"]);
+  assert.deepEqual(mergedAB.videoQueue.map((r) => r.id), ["v-z", "v-y"]);
+});
+
+test("sortListRowsByAt: missing at last, tie-break id", () => {
+  const rows = [
+    { id: "b", at: 10 },
+    { id: "a", at: 10 },
+    { id: "z" },
+    { id: "m", at: 20 },
+  ];
+  assert.deepEqual(
+    sortListRowsByAt(rows).map((r) => r.id),
+    ["m", "a", "b", "z"],
+  );
 });
 
 test("tagCovers merge keeps array shape", () => {
