@@ -2132,7 +2132,7 @@
   const SYNC_PROFILE_SUFFIXES = [
     "watchlist", "queue", "history", "ratings", "tags", "filmTags", "tagCovers",
     "favorite", "known", "videoWatchlist", "videoQueue", "videoHistory", "watchSwipeHint",
-    "profileMeta", "zufallFilters",
+    "profileMeta",
   ];
 
   const TAG_SCOPE_MIGRATION_VERSION = 1;
@@ -2771,8 +2771,6 @@
       Array.isArray(b.tagCovers) ? b.tagCovers : [],
       "tags",
     );
-    const zufallMerged = mergeObjectsLww(a.zufallFilters, b.zufallFilters);
-    if (zufallMerged != null) out.zufallFilters = cloneFilterBag(zufallMerged);
     const favoriteMerged = mergeObjectsLww(a.favorite, b.favorite);
     if (favoriteMerged != null) out.favorite = favoriteMerged;
     const hintMerged = mergeObjectsLww(a.watchSwipeHint, b.watchSwipeHint);
@@ -3959,8 +3957,12 @@
     migrateTagsScopeIfNeeded();
     migrateCastOrderIfNeeded();
     state.discoverView = "hub";
-    if (profile) openWatchlistHome();
-    else state.screen = "profiles";
+    if (profile) {
+      discardLegacyZufallFiltersStorage();
+      openWatchlistHome();
+    } else {
+      state.screen = "profiles";
+    }
   }
 
   function openWatchlistHome() {
@@ -5637,16 +5639,18 @@
     };
   }
 
-  function loadZufallFiltersFromStorage() {
-    if (!state.user || !state.profile) return;
-    const raw = loadJson(pkey("zufallFilters"), null);
-    state.zufallFilters = cloneFilterBag(raw || emptyFilterBag());
+  function resetZufallFiltersSession() {
+    state.zufallFilters = emptyFilterBag();
+    state.zufallFiltersDraft = null;
   }
 
-  function saveZufallFiltersToStorage() {
+  /** One-time discard of persisted Zufall filters (no longer synced or restored). */
+  function discardLegacyZufallFiltersStorage() {
     if (!state.user || !state.profile) return;
-    saveJson(pkey("zufallFilters"), cloneFilterBag(state.zufallFilters));
-    scheduleDebouncedSync();
+    try {
+      localStorage.removeItem(pkey("zufallFilters"));
+    } catch { /* ignore */ }
+    resetZufallFiltersSession();
   }
 
   function zufallFiltersDraftBag() {
@@ -8798,7 +8802,6 @@
       });
     }
     if (state.watchSheet === "zufall") {
-      loadZufallFiltersFromStorage();
       mountZufallCarousel();
       paintZufallFilterOverflow();
       paintChipOverflow();
@@ -10238,7 +10241,7 @@
     state.zufallOrigin = origin.slice();
     state.zufallSources = origin.slice();
     state.filterMore.zufall = false;
-    loadZufallFiltersFromStorage();
+    resetZufallFiltersSession();
     if (!zufallUnionCount(state.zufallSources)) return;
     closeFilmMenus();
     teardownZufallCarousel();
@@ -10497,7 +10500,6 @@
 
   function applyZufallFiltersFromDraft() {
     state.zufallFilters = cloneFilterBag(zufallFiltersDraftBag());
-    saveZufallFiltersToStorage();
     closeZufallFilterSheet();
     resetZufallIdle();
     refreshZufallAfterFilters();
@@ -10505,7 +10507,6 @@
 
   function clearZufallFilters() {
     state.zufallFilters = emptyFilterBag();
-    saveZufallFiltersToStorage();
     if (state.zufallFilterSheet) state.zufallFiltersDraft = cloneFilterBag(state.zufallFilters);
     resetZufallIdle();
     refreshZufallAfterFilters();
@@ -11977,7 +11978,7 @@
       state.profile = list[0];
       migrateTagsScopeIfNeeded();
       migrateCastOrderIfNeeded();
-      loadZufallFiltersFromStorage();
+      discardLegacyZufallFiltersStorage();
       resetSessionPicks();
       openWatchlistHome();
     } else {
@@ -12420,7 +12421,6 @@
       if (kind === "tag") bag.tags = bag.tags.filter((x) => x !== id);
       if (kind === "type") bag.types = bag.types.filter((x) => x !== id);
       if (kind === "actor") bag.actors = (bag.actors || []).filter((x) => x.id !== id);
-      saveZufallFiltersToStorage();
       refreshZufallAfterFilters();
       return true;
     }
@@ -12683,7 +12683,7 @@
       invalidateKnownFilmsCache();
       migrateTagsScopeIfNeeded();
       migrateCastOrderIfNeeded();
-      loadZufallFiltersFromStorage();
+      discardLegacyZufallFiltersStorage();
       resetSessionPicks();
       openWatchlistHome();
       persistSession();
@@ -14355,6 +14355,17 @@
       tagScopeOf,
       migrateTagsScopeForStorage,
       profileStoragePrefix,
+      openZufallSheet,
+      closeWatchSheet,
+      resetZufallFiltersSession,
+      discardLegacyZufallFiltersStorage,
+      zufallActiveFilterCount,
+      getZufallFilters() {
+        return cloneFilterBag(state.zufallFilters);
+      },
+      setZufallFiltersForTest(bag) {
+        state.zufallFilters = cloneFilterBag(bag);
+      },
     };
   }
 })();
