@@ -140,6 +140,30 @@ test("video search filters the list and keeps input focus", async (t) => {
   });
   assert.equal(focused, true, "search input should keep focus while typing");
 
+  await input.fill("ZZZKEINE");
+  await page.waitForSelector('.film-list.video-mode .hint', { hasText: "Kein Treffer" });
+  assert.match(await page.locator(".film-list.video-mode").innerText(), /Kein Treffer/);
+
+  await page.locator('[data-act="list-tab"][data-id="queue"]').tap();
+  await page.waitForSelector('.film-list.video-mode .hint', { hasText: "Kein Treffer" });
+  assert.match(await page.locator(".film-list.video-mode").innerText(), /Kein Treffer/);
+
+  await page.locator('[data-act="list-tab"][data-id="watch"]').tap();
+  await page.waitForSelector('.film-list.video-mode .hint', { hasText: "Kein Treffer" });
+  assert.match(await page.locator(".film-list.video-mode").innerText(), /Kein Treffer/);
+
+  await page.locator('[data-act="video-search-toggle"]').tap();
+  await page.waitForFunction(() => !document.querySelector('[data-act="video-search-input"]'));
+  await page.locator('[data-act="video-search-toggle"]').tap();
+  await input.waitFor({ state: "visible" });
+  await page.waitForFunction(() => {
+    const el = document.querySelector('[data-act="video-search-input"]');
+    return el === document.activeElement;
+  });
+
+  await input.fill("Dune");
+  await page.waitForFunction(() => document.querySelectorAll(".film-list.video-mode .film-row").length === 1);
+
   await page.locator('[data-act="video-search-clear"]').tap();
   await page.waitForFunction(() => document.querySelectorAll(".film-list.video-mode .film-row").length === 3);
   assert.equal(await page.locator(".film-list.video-mode .film-row").count(), 3);
