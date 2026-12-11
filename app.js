@@ -11189,6 +11189,100 @@
     });
   }
 
+  function videoListFilteredEmptyHint(sourceCount) {
+    if (sourceCount > 0 && state.videoSearchOpen && foldSearch(state.videoSearch)) {
+      return `<p class="hint">Kein Treffer</p>`;
+    }
+    return "";
+  }
+
+  function videoListInnerHtml() {
+    const tab = state.listTab;
+    const all = ratings();
+    if (tab === "watch") {
+      const source = sortListRowsByAt(videoWatchlist());
+      let videos = source;
+      if (state.videoSearchOpen && state.videoSearch) videos = filterVideosBySearch(videos);
+      if (!videos.length) {
+        return videoListFilteredEmptyHint(source.length) || `<p class="hint">Noch keine Videos auf der Watchlist.</p>`;
+      }
+      return videos.map((v) => renderVideoRow(v, { swipeMode: "watch" })).join("");
+    }
+    if (tab === "queue") {
+      const source = sortListRowsByAt(videoQueue());
+      let videos = source;
+      if (state.videoSearchOpen && state.videoSearch) videos = filterVideosBySearch(videos);
+      if (!videos.length) {
+        return videoListFilteredEmptyHint(source.length) || `<p class="hint">Noch keine Videos unter Demnächst.</p>`;
+      }
+      return videos.map((v) => renderVideoRow(v, { swipeMode: "queue" })).join("");
+    }
+    if (tab === "rated") {
+      const want = state.ratedFilter || "sehr-gut";
+      const source = allKnownVideos().filter((v) => all[String(v.id)] === want);
+      let videos = source;
+      if (state.videoSearchOpen && state.videoSearch) videos = filterVideosBySearch(videos);
+      if (!videos.length) {
+        return videoListFilteredEmptyHint(source.length) || `<p class="hint">Keine Videos mit dieser Bewertung.</p>`;
+      }
+      return videos.map((v) => renderVideoRow(v, {})).join("");
+    }
+    if (tab === "tags") {
+      const selected = state.tagFilter;
+      const map = filmTags();
+      const source = selected.length
+        ? allKnownVideos().filter((v) => {
+          const have = map[String(v.id)] || [];
+          return selected.every((tagId) => have.includes(tagId));
+        })
+        : [];
+      if (!selected.length) return `<p class="tags-filter-empty">Bitte mindestens einen Tag auswählen</p>`;
+      let videos = source;
+      if (state.videoSearchOpen && state.videoSearch) videos = filterVideosBySearch(videos);
+      if (!videos.length) {
+        return videoListFilteredEmptyHint(source.length) || `<p class="tags-filter-empty">Für diese Tagkombination ist kein Video vorhanden</p>`;
+      }
+      return videos.map((v) => renderVideoRow(v, {})).join("");
+    }
+    if (tab === "seen") {
+      let source = videoHistory().slice().sort((a, b) => (b.at || 0) - (a.at || 0));
+      if (state.seenOnlyUnrated) source = source.filter((v) => !all[String(v.id)]);
+      let videos = source;
+      if (state.videoSearchOpen && state.videoSearch) videos = filterVideosBySearch(videos);
+      if (!videos.length) {
+        return videoListFilteredEmptyHint(source.length) || `<p class="hint">Noch keine angesehenen Videos.</p>`;
+      }
+      return videos.map((v) => renderVideoSeenCard(v, {})).join("");
+    }
+    return "";
+  }
+
+  function syncVideoSearchClearButton() {
+    const bar = app.querySelector(".video-search-bar");
+    if (!bar) return;
+    const input = bar.querySelector("[data-act=video-search-input]");
+    const clear = bar.querySelector("[data-act=video-search-clear]");
+    if (!input) return;
+    if (input.value !== state.videoSearch) input.value = state.videoSearch;
+    if (state.videoSearch) {
+      if (!clear) {
+        input.insertAdjacentHTML(
+          "afterend",
+          `<button class="video-search-clear" type="button" data-act="video-search-clear" aria-label="Filter leeren">×</button>`,
+        );
+      }
+    } else if (clear) clear.remove();
+  }
+
+  function paintVideoSearchList() {
+    if (state.screen !== "lists" || state.listsMode !== "videos" || !state.videoSearchOpen) return;
+    const list = app.querySelector("[data-role=film-list]");
+    if (!list) return;
+    list.innerHTML = videoListInnerHtml();
+    observeListPostersSoon(list);
+    syncVideoSearchClearButton();
+  }
+
   function renderVideoSearchBar() {
     if (!state.videoSearchOpen) return "";
     return `
@@ -13320,7 +13414,9 @@
     }
     if (act === "video-search-clear") {
       state.videoSearch = "";
-      render();
+      paintVideoSearchList();
+      const input = app.querySelector("[data-act=video-search-input]");
+      if (input) input.focus();
       return;
     }
     if (act === "video-zufall") {
@@ -13544,6 +13640,11 @@
     if (act === "watch-search") {
       state.watchSearch = t.value;
       scheduleTitleSearch(t.value);
+    }
+    if (act === "video-search-input") {
+      state.videoSearch = t.value;
+      paintVideoSearchList();
+      return;
     }
     handleFilterFieldInput(t);
   });
@@ -14129,11 +14230,6 @@
         const p = chip.dataset.plat || "";
         chip.setAttribute("aria-pressed", p === state.videoFormPlatId ? "true" : "false");
       });
-    }
-    if (t.dataset && t.dataset.act === "video-search-input") {
-      state.videoSearch = t.value;
-      render();
-      return;
     }
     if (!t.dataset) return;
     if (t.dataset.act === "watch-search") {
