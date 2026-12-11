@@ -11189,6 +11189,82 @@
     });
   }
 
+  function videoListBodyFromRows(rows, emptyHint) {
+    if (rows) return rows;
+    if (state.videoSearchOpen && foldSearch(state.videoSearch)) return `<p class="hint">Kein Treffer</p>`;
+    return emptyHint;
+  }
+
+  function videosForVideoSearch(videos) {
+    if (!state.videoSearchOpen || !state.videoSearch) return videos;
+    return filterVideosBySearch(videos);
+  }
+
+  function renderVideoListBody() {
+    const tab = state.listTab;
+    const all = ratings();
+    if (tab === "watch") {
+      const source = sortListRowsByAt(videoWatchlist());
+      const rows = videosForVideoSearch(source).map((v) => renderVideoRow(v, { swipeMode: "watch" })).join("");
+      return videoListBodyFromRows(rows, `<p class="hint">Noch keine Videos auf der Watchlist.</p>`);
+    }
+    if (tab === "queue") {
+      const source = sortListRowsByAt(videoQueue());
+      const rows = videosForVideoSearch(source).map((v) => renderVideoRow(v, { swipeMode: "queue" })).join("");
+      return videoListBodyFromRows(rows, `<p class="hint">Noch keine Videos unter Demnächst.</p>`);
+    }
+    if (tab === "rated") {
+      const want = state.ratedFilter || "sehr-gut";
+      const source = allKnownVideos().filter((v) => all[String(v.id)] === want);
+      const rows = videosForVideoSearch(source).map((v) => renderVideoRow(v, {})).join("");
+      return videoListBodyFromRows(rows, `<p class="hint">Keine Videos mit dieser Bewertung.</p>`);
+    }
+    if (tab === "tags") {
+      const selected = state.tagFilter;
+      if (!selected.length) return `<p class="tags-filter-empty">Bitte mindestens einen Tag auswählen</p>`;
+      const map = filmTags();
+      const source = allKnownVideos().filter((v) => {
+        const have = map[String(v.id)] || [];
+        return selected.every((tagId) => have.includes(tagId));
+      });
+      const rows = videosForVideoSearch(source).map((v) => renderVideoRow(v, {})).join("");
+      return videoListBodyFromRows(rows, `<p class="tags-filter-empty">Für diese Tagkombination ist kein Video vorhanden</p>`);
+    }
+    if (tab === "seen") {
+      let source = videoHistory().slice().sort((a, b) => (b.at || 0) - (a.at || 0));
+      if (state.seenOnlyUnrated) source = source.filter((v) => !all[String(v.id)]);
+      const rows = videosForVideoSearch(source).map((v) => renderVideoSeenCard(v, {})).join("");
+      return videoListBodyFromRows(rows, `<p class="hint">Noch keine angesehenen Videos.</p>`);
+    }
+    return "";
+  }
+
+  function syncVideoSearchClearButton() {
+    const bar = app.querySelector(".video-search-bar");
+    if (!bar) return;
+    const input = bar.querySelector("[data-act=video-search-input]");
+    const clear = bar.querySelector("[data-act=video-search-clear]");
+    if (!input) return;
+    if (input.value !== state.videoSearch) input.value = state.videoSearch;
+    if (state.videoSearch) {
+      if (!clear) {
+        input.insertAdjacentHTML(
+          "afterend",
+          `<button class="video-search-clear" type="button" data-act="video-search-clear" aria-label="Filter leeren">×</button>`,
+        );
+      }
+    } else if (clear) clear.remove();
+  }
+
+  function paintVideoSearchList() {
+    if (state.screen !== "lists" || state.listsMode !== "videos" || !state.videoSearchOpen) return;
+    const list = app.querySelector("[data-role=film-list]");
+    if (!list) return;
+    list.innerHTML = renderVideoListBody();
+    observeListPostersSoon(list);
+    syncVideoSearchClearButton();
+  }
+
   function renderVideoSearchBar() {
     if (!state.videoSearchOpen) return "";
     return `
@@ -11201,12 +11277,8 @@
   }
 
   function renderVideoWatchTab() {
-    let videos = sortListRowsByAt(videoWatchlist());
-    if (state.videoSearchOpen && state.videoSearch) {
-      videos = filterVideosBySearch(videos);
-    }
     const empty = videoWatchlist().length < 1;
-    const rows = videos.map((v) => renderVideoRow(v, { swipeMode: "watch" })).join("");
+    const listBody = renderVideoListBody();
 
     const chips = `
       <button type="button" class="watch-add-chip" data-act="video-add-open">
@@ -11228,17 +11300,13 @@
         ${renderListChipRow("videoWatch", chips)}
         ${renderVideoSearchBar()}
       </div>
-      <section class="film-list video-mode" data-role="film-list">${rows || `<p class="hint">Noch keine Videos auf der Watchlist.</p>`}</section>
+      <section class="film-list video-mode" data-role="film-list">${listBody}</section>
     `;
   }
 
   function renderVideoQueueTab() {
-    let videos = sortListRowsByAt(videoQueue());
-    if (state.videoSearchOpen && state.videoSearch) {
-      videos = filterVideosBySearch(videos);
-    }
     const empty = videoQueue().length < 1;
-    const rows = videos.map((v) => renderVideoRow(v, { swipeMode: "queue" })).join("");
+    const listBody = renderVideoListBody();
 
     const chips = `
       <button type="button" class="watch-add-chip" data-act="video-add-open">
@@ -11260,7 +11328,7 @@
         ${renderListChipRow("videoQueue", chips)}
         ${renderVideoSearchBar()}
       </div>
-      <section class="film-list video-mode" data-role="film-list">${rows || `<p class="hint">Noch keine Videos unter Demnächst.</p>`}</section>
+      <section class="film-list video-mode" data-role="film-list">${listBody}</section>
     `;
   }
 
@@ -11309,14 +11377,10 @@
   }
 
   function renderVideoRatedTab() {
-    const all = ratings();
     const chips = RATE_KEYS.map((r) => `
       <button type="button" class="watch-add-chip rated-filter-chip" data-act="rated-filter" data-id="${r.id}" aria-pressed="${state.ratedFilter === r.id}">${r.label}</button>
     `).join("");
-    const want = state.ratedFilter || "sehr-gut";
-    let videos = allKnownVideos().filter((v) => all[String(v.id)] === want);
-    if (state.videoSearchOpen && state.videoSearch) videos = filterVideosBySearch(videos);
-    const rows = videos.map((v) => renderVideoRow(v, {})).join("");
+    const listBody = renderVideoListBody();
     const toolbarChips = `
       <button type="button" class="watch-add-chip watch-search-chip" data-act="video-search-toggle" aria-pressed="${state.videoSearchOpen ? "true" : "false"}">
         <span class="watch-search-glass" aria-hidden="true">${ICONS.search}</span>
@@ -11329,7 +11393,7 @@
         ${renderListChipRow("videoRated", toolbarChips)}
         ${renderVideoSearchBar()}
       </div>
-      <section class="film-list video-mode" data-role="film-list">${rows || `<p class="hint">Keine Videos mit dieser Bewertung.</p>`}</section>
+      <section class="film-list video-mode" data-role="film-list">${listBody}</section>
     `;
   }
 
@@ -11342,26 +11406,7 @@
       pressed: state.tagFilter.includes(t.id),
       count: countVideosWithTag(t.id),
     })).join("");
-    const selected = state.tagFilter;
-    const map = filmTags();
-    let videos = selected.length
-      ? allKnownVideos().filter((v) => {
-        const have = map[String(v.id)] || [];
-        return selected.every((tagId) => have.includes(tagId));
-      })
-      : [];
-    if (state.videoSearchOpen && state.videoSearch && videos.length) {
-      videos = filterVideosBySearch(videos);
-    }
-    const rows = videos.map((v) => renderVideoRow(v, {})).join("");
-    let listBody = "";
-    if (!selected.length) {
-      listBody = `<p class="tags-filter-empty">Bitte mindestens einen Tag auswählen</p>`;
-    } else if (!rows) {
-      listBody = `<p class="tags-filter-empty">Für diese Tagkombination ist kein Video vorhanden</p>`;
-    } else {
-      listBody = rows;
-    }
+    const listBody = renderVideoListBody();
     const actionChips = `
       <button type="button" class="watch-add-chip watch-search-chip" data-act="video-search-toggle" aria-pressed="${state.videoSearchOpen ? "true" : "false"}">
         <span class="watch-search-glass" aria-hidden="true">${ICONS.search}</span>
@@ -11381,13 +11426,7 @@
   }
 
   function renderVideoSeenTab() {
-    let videos = videoHistory().slice().sort((a, b) => (b.at || 0) - (a.at || 0));
-    const all = ratings();
-    if (state.seenOnlyUnrated) videos = videos.filter((v) => !all[String(v.id)]);
-    if (state.videoSearchOpen && state.videoSearch) {
-      videos = filterVideosBySearch(videos);
-    }
-    const rows = videos.map((v) => renderVideoSeenCard(v, {})).join("");
+    const listBody = renderVideoListBody();
 
     const chips = `
       <button type="button" class="watch-add-chip watch-search-chip" data-act="video-search-toggle" aria-pressed="${state.videoSearchOpen ? "true" : "false"}">
@@ -11403,7 +11442,7 @@
         ${renderListChipRow("videoSeen", chips)}
         ${renderVideoSearchBar()}
       </div>
-      <section class="film-list video-mode" data-role="film-list">${rows || `<p class="hint">Noch keine angesehenen Videos.</p>`}</section>
+      <section class="film-list video-mode" data-role="film-list">${listBody}</section>
     `;
   }
 
@@ -13313,14 +13352,23 @@
       return;
     }
     if (act === "video-search-toggle") {
+      const opening = !state.videoSearchOpen;
       state.videoSearchOpen = !state.videoSearchOpen;
       if (!state.videoSearchOpen) state.videoSearch = "";
       render();
+      if (opening) {
+        window.requestAnimationFrame(() => {
+          const input = app.querySelector("[data-act=video-search-input]");
+          if (input) input.focus();
+        });
+      }
       return;
     }
     if (act === "video-search-clear") {
       state.videoSearch = "";
-      render();
+      paintVideoSearchList();
+      const input = app.querySelector("[data-act=video-search-input]");
+      if (input) input.focus();
       return;
     }
     if (act === "video-zufall") {
@@ -13544,6 +13592,11 @@
     if (act === "watch-search") {
       state.watchSearch = t.value;
       scheduleTitleSearch(t.value);
+    }
+    if (act === "video-search-input") {
+      state.videoSearch = t.value;
+      paintVideoSearchList();
+      return;
     }
     handleFilterFieldInput(t);
   });
@@ -14129,11 +14182,6 @@
         const p = chip.dataset.plat || "";
         chip.setAttribute("aria-pressed", p === state.videoFormPlatId ? "true" : "false");
       });
-    }
-    if (t.dataset && t.dataset.act === "video-search-input") {
-      state.videoSearch = t.value;
-      render();
-      return;
     }
     if (!t.dataset) return;
     if (t.dataset.act === "watch-search") {
