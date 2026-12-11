@@ -1059,7 +1059,15 @@
     richtung: `<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M19.9 3.55 3.35 10.05c-.72.29-.68 1.32.06 1.55l6.15 1.84 1.84 6.15c.23.74 1.26.78 1.55.06l6.5-16.55c.28-.7-.35-1.33-1.05-1.05z"/></svg>`,
     bookmark: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round" aria-hidden="true"><path d="M7 4.2h10c.55 0 1 .45 1 1V20l-6-3.5L6 20V5.2c0-.55.45-1 1-1z"/></svg>`,
     bookmarkOn: `<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M7 3.5h10c.83 0 1.5.67 1.5 1.5V21l-6.5-3.8L5.5 21V5c0-.83.67-1.5 1.5-1.5z"/></svg>`,
+    modeFilme: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 5v14M17 5v14"/><path d="M3 10h4M17 10h4M3 14h4M17 14h4"/></svg>`,
+    modeVideos: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="6" width="18" height="12" rx="2"/><path d="M10 9.5v5l5-2.5-5-2.5z" fill="currentColor" stroke="none"/></svg>`,
   };
+
+  /** Listen-Modi im Avatar-Menü (P2: { id: "serien", label: "Serien", icon: "modeSerien" } ergänzen) */
+  const LIST_MODES = [
+    { id: "filme", label: "Filme", icon: "modeFilme" },
+    { id: "videos", label: "Videos", icon: "modeVideos" },
+  ];
 
   function svgPaintId(prefix) {
     return `${prefix}-${Math.random().toString(36).slice(2, 9)}`;
@@ -1110,10 +1118,6 @@
       </defs>
       <path d="M25 19.5L39 29 25 38.5z" fill="#0872bc"/>
     </svg>`;
-  }
-
-  function videoSwitchSvg() {
-    return `<svg class="switch-icon icon-swap" viewBox="5 7 14 10" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 10h11l-2.5-2.5M17 14H6l2.5 2.5"/><path d="M18 10l-2.5 2.5M6 14l2.5-2.5"/></svg>`;
   }
 
   function videoCoverSvg() {
@@ -4395,6 +4399,48 @@
     });
   }
 
+  function accountMenuModesHtml() {
+    if (state.screen !== "lists") return "";
+    const mode = state.listsMode || "filme";
+    const rows = LIST_MODES.map(({ id, label, icon }) => {
+      const active = mode === id;
+      const check = active
+        ? `<span class="acct-menu-mode-check" aria-hidden="true">${ICONS.check}</span>`
+        : "";
+      return `
+        <button type="button" class="acct-menu-item acct-menu-mode${active ? " is-active" : ""}" role="menuitemradio" aria-checked="${active ? "true" : "false"}" data-act="set-lists-mode" data-id="${escapeHtml(id)}">
+          <span class="acct-menu-ico" aria-hidden="true">${ICONS[icon] || ""}</span>
+          <span>${escapeHtml(label)}</span>
+          ${check}
+        </button>
+      `;
+    }).join("");
+    return `<div class="acct-menu-modes" role="group" aria-label="Listen-Modus">${rows}</div>`;
+  }
+
+  function resetListsModeUiState() {
+    state.expandedFilmId = null;
+    state.expandedVideoId = null;
+    state.inlineVideoPlayerId = null;
+    destroyInlineVideoPlayer();
+    state.seenRateFor = "";
+    state.seenVideoRateFor = "";
+    state.videoSearchOpen = false;
+    state.videoSearch = "";
+  }
+
+  function applyListsModeSwitch(nextMode) {
+    const valid = LIST_MODES.some((row) => row.id === nextMode);
+    if (!valid || nextMode === state.listsMode) {
+      closeAccountMenu();
+      return;
+    }
+    state.listsMode = nextMode;
+    resetListsModeUiState();
+    closeAccountMenu();
+    render();
+  }
+
   function accountMenuHtml() {
     const name = state.profile ? state.profile.name : "";
     const fav = activeCoverRecord();
@@ -4414,6 +4460,7 @@
               ${filmLine}
             </div>
           </div>
+          ${accountMenuModesHtml()}
           <div class="acct-menu-items">
             <button type="button" class="acct-menu-item" role="menuitem" data-act="account-switch">
               <span class="acct-menu-ico" aria-hidden="true">${ICONS.swap}</span>
@@ -7723,15 +7770,6 @@
       </button>
     `).join("");
 
-    const switchHtml = `
-      <div class="title-row-switch">
-        <h2 class="screen-title home-title">${isVideos ? "Videos" : "Filme"}</h2>
-        <button class="video-switch" type="button" data-act="toggle-lists-mode" aria-label="${isVideos ? "Zu Filmen wechseln" : "Zu Videos wechseln"}" aria-pressed="${isVideos ? "true" : "false"}">
-          ${videoSwitchSvg()}<span>${isVideos ? "Filme" : "Videos"}</span>
-        </button>
-      </div>
-    `;
-
     let bodyHtml = "";
     if (isVideos) {
       if (state.listTab === "watch") bodyHtml = renderVideoWatchTab();
@@ -7749,7 +7787,6 @@
 
     return `
       <div class="lists-screen">
-        ${switchHtml}
         <div class="tabs">${tabs}</div>
         ${bodyHtml}
       </div>
@@ -13206,16 +13243,7 @@
       return;
     }
     if (act === "toggle-lists-mode") {
-      state.listsMode = state.listsMode === "videos" ? "filme" : "videos";
-      state.expandedFilmId = null;
-      state.expandedVideoId = null;
-      state.inlineVideoPlayerId = null;
-      destroyInlineVideoPlayer();
-      state.seenRateFor = "";
-      state.seenVideoRateFor = "";
-      state.videoSearchOpen = false;
-      state.videoSearch = "";
-      render();
+      applyListsModeSwitch(state.listsMode === "videos" ? "filme" : "videos");
       return;
     }
     if (act === "video-add-open") {
@@ -13549,6 +13577,7 @@
     if (t.dataset.act === "tag-edit-save") saveEditedTag();
     if (t.dataset.act === "switch" || t.dataset.act === "account-switch") switchToProfiles();
     if (t.dataset.act === "account-menu") toggleAccountMenu();
+    if (t.dataset.act === "set-lists-mode") applyListsModeSwitch(t.dataset.id);
     if (t.dataset.act === "account-settings") {
       openSettingsScreen();
     }
