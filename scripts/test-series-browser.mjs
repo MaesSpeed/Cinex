@@ -159,6 +159,48 @@ async function switchToSerien(page) {
   await page.waitForSelector(".film-list.series-mode");
 }
 
+function isDomDetachError(err) {
+  const msg = String(err && (err.message || err));
+  return /not attached|detached from the DOM|Target closed/i.test(msg);
+}
+
+/** Row may be replaced by patchSeriesSearchRowInDom while enriching; retry scroll on fresh locator. */
+async function scrollSeriesRowStable(page, rowId, { timeout = 12000 } = {}) {
+  const sel = `.series-row[data-id="${rowId}"]`;
+  const deadline = Date.now() + timeout;
+  let lastErr;
+  while (Date.now() < deadline) {
+    try {
+      const row = page.locator(sel);
+      await row.waitFor({ state: "attached", timeout: 800 });
+      await row.scrollIntoViewIfNeeded({ timeout: 2000 });
+      await row.waitFor({ state: "attached", timeout: 800 });
+      return;
+    } catch (err) {
+      lastErr = err;
+      if (!isDomDetachError(err)) throw err;
+      await page.waitForTimeout(60);
+    }
+  }
+  throw lastErr || new Error(`scrollSeriesRowStable timeout for ${rowId}`);
+}
+
+async function waitSeriesSearchRowDetail(page, rowId, timeout = 15000) {
+  await page.waitForFunction((id) => {
+    const row = document.querySelector(`.series-row[data-id="${id}"]`);
+    const meta = row?.querySelector(".film-row-cast");
+    return meta && /Staffel/.test(meta.textContent || "");
+  }, rowId, { timeout });
+}
+
+async function waitSeriesPosterSrc(page, rowId, timeout = 10000) {
+  await page.waitForFunction((id) => {
+    const img = document.querySelector(`.series-row[data-id="${id}"] .poster img`);
+    const src = img?.getAttribute("src") || "";
+    return src.length > 0;
+  }, rowId, { timeout });
+}
+
 test("serien: menu, search, watchlist, expand seasons and episodes", async (t) => {
   const { server, baseUrl } = await startStaticServer();
   const mock = await startMockSearchProxy();
@@ -485,20 +527,30 @@ test("serien search: poster keeps src after detail row patch", async (t) => {
     return img && img.hasAttribute("data-poster-src") && !img.hasAttribute("src");
   });
   await mock.releaseSeriesDetails();
-  await page.waitForFunction(() => {
-    const row = document.querySelector('.series-row[data-id="tv5000"]');
-    const meta = row?.querySelector(".film-row-cast");
-    return meta && /Staffel/.test(meta.textContent || "");
-  });
-  await page.waitForFunction(() => {
-    const img = document.querySelector('.series-row[data-id="tv5000"] .poster img');
-    return img && img.hasAttribute("src");
-  });
-  await list.locator('.series-row[data-id="tv5012"]').scrollIntoViewIfNeeded();
-  await page.waitForFunction(() => {
-    const img = document.querySelector('.series-row[data-id="tv5012"] .poster img');
-    return img && img.hasAttribute("src");
-  });
+  await waitSeriesSearchRowDetail(page, "tv5000");
+  const posterBeforePatch = await page.evaluate((id) => {
+    const img = document.querySelector(`.series-row[data-id="${id}"] .poster img`);
+    return {
+      src: img?.getAttribute("src") || "",
+      lazy: img?.getAttribute("data-poster-src") || "",
+    };
+  }, "tv5012");
+  assert.ok(posterBeforePatch.lazy.length > 0);
+  await waitSeriesPosterSrc(page, "tv5000");
+  await scrollSeriesRowStable(page, "tv5012");
+  await waitSeriesPosterSrc(page, "tv5012");
+  await waitSeriesSearchRowDetail(page, "tv5012");
+  const posterAfter = await page.evaluate((id) => {
+    const img = document.querySelector(`.series-row[data-id="${id}"] .poster img`);
+    return img?.getAttribute("src") || "";
+  }, "tv5012");
+  assert.ok(posterAfter.length > 0, "poster should load after scroll");
+  await list.locator('.series-row[data-id="tv5012"]').waitFor({ state: "attached" });
+  const posterAfterPatch = await page.evaluate((id) => {
+    const img = document.querySelector(`.series-row[data-id="${id}"] .poster img`);
+    return img?.getAttribute("src") || "";
+  }, "tv5012");
+  assert.equal(posterAfterPatch, posterAfter, "detail patch must keep poster src on row");
 });
 
 test("serien search H2: bounded requests under 429 tv detail flood", async (t) => {

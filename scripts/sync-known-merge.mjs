@@ -189,15 +189,112 @@ const SYNC_LIST_TOMBSTONE_KIND = {
   videoQueue: "videoQueue",
   videoHistory: "videoHistory",
   seriesWatchlist: "seriesWatchlist",
+  seriesHistory: "seriesHistory",
 };
+
+function parseViewsList(row) {
+  if (!row || typeof row !== "object") return [];
+  let raw = [];
+  if (Array.isArray(row.views) && row.views.length) raw = row.views.slice();
+  else {
+    const at = Number(row.at);
+    if (Number.isFinite(at) && at > 0) raw = [at];
+    else return [];
+  }
+  return raw
+    .map((v) => {
+      if (typeof v === "number" && Number.isFinite(v)) return { at: v, f: 1 };
+      if (v && typeof v === "object") {
+        const at = Number(v.at != null ? v.at : v);
+        const fRaw = v.f != null ? Number(v.f) : 1;
+        const f = Number.isFinite(fRaw) ? (fRaw > 1 ? fRaw / 100 : fRaw) : 1;
+        return { at, f: Math.min(1, Math.max(0.01, f)) };
+      }
+      return null;
+    })
+    .filter((v) => v && Number.isFinite(v.at) && v.at > 0)
+    .sort((a, b) => b.at - a.at);
+}
+
+function compactViewsList(detailed) {
+  return detailed
+    .map(({ at, f }) => {
+      if (!Number.isFinite(at) || at <= 0) return null;
+      if (f >= 0.9999) return at;
+      const pct = Math.round(f * 100);
+      if (pct >= 100) return at;
+      return { at, f: pct / 100 };
+    })
+    .filter(Boolean);
+}
+
+function viewAtOf(v) {
+  if (typeof v === "number") return v;
+  if (v && typeof v === "object") return Number(v.at);
+  return NaN;
+}
+
+function stampItem(item, fallbackTs) {
+  if (!item || typeof item !== "object") return item;
+  if (item.updatedAt) return item;
+  const base = Number(item.at) || fallbackTs || Date.now();
+  return Object.assign({}, item, { updatedAt: new Date(base).toISOString() });
+}
+
+function mergeSeriesHistoryViews(localViews, remoteViews) {
+  const detailed = parseViewsList({ views: localViews }).concat(parseViewsList({ views: remoteViews }));
+  const byAt = new Map();
+  detailed.forEach((v) => {
+    if (!Number.isFinite(v.at) || v.at <= 0) return;
+    const prev = byAt.get(v.at);
+    if (!prev || v.f > prev.f) byAt.set(v.at, v);
+  });
+  return compactViewsList([...byAt.values()].sort((a, b) => b.at - a.at));
+}
+
+function mergeSeriesHistoryEntry(localRow, remoteRow) {
+  if (!localRow) return remoteRow;
+  if (!remoteRow) return localRow;
+  const pick = newerWins(stampItem(localRow), stampItem(remoteRow));
+  const other = pick === localRow ? remoteRow : localRow;
+  const views = mergeSeriesHistoryViews(pick.views, other.views);
+  const latestAt = views.length ? viewAtOf(views[0]) : Number(pick.at) || 0;
+  return Object.assign({}, pick, {
+    views,
+    at: latestAt || pick.at,
+    seriesTitle: pick.seriesTitle || other.seriesTitle,
+    poster: pick.poster || other.poster,
+    epTitle: pick.epTitle || other.epTitle,
+    min: Number(pick.min) > 0 ? pick.min : other.min,
+    seriesId: pick.seriesId || other.seriesId,
+    s: pick.s != null ? pick.s : other.s,
+    e: pick.e != null ? pick.e : other.e,
+  });
+}
+
+export function mergeSeriesHistoryList(localArr, remoteArr) {
+  const map = new Map();
+  (Array.isArray(localArr) ? localArr : []).forEach((row) => {
+    if (!row || row.id == null) return;
+    map.set(String(row.id), row);
+  });
+  (Array.isArray(remoteArr) ? remoteArr : []).forEach((row) => {
+    if (!row || row.id == null) return;
+    const k = String(row.id);
+    if (!map.has(k)) map.set(k, row);
+    else map.set(k, mergeSeriesHistoryEntry(map.get(k), row));
+  });
+  return [...map.values()].filter((row) => row && !row.deleted);
+}
 
 export function mergeProfileBags(localBag, remoteBag) {
   const a = localBag || {};
   const b = remoteBag || {};
   const out = {};
-  const listKeys = ["watchlist", "queue", "history", "tags", "videoWatchlist", "videoQueue", "videoHistory", "seriesWatchlist"];
+  const listKeys = ["watchlist", "queue", "history", "tags", "videoWatchlist", "videoQueue", "videoHistory", "seriesWatchlist", "seriesHistory"];
   listKeys.forEach((k) => {
-    out[k] = mergeArrayById(a[k], b[k], k === "tags" ? "tags" : "list");
+    if (k === "seriesHistory") out[k] = mergeSeriesHistoryList(a[k], b[k]);
+    else out[k] = mergeArrayById(a[k], b[k], k === "tags" ? "tags" : "list");
   });
   out._tombstones = mergeTombstoneRows(a._tombstones, b._tombstones);
   const tombLookup = tombstoneLookup(out._tombstones);
@@ -213,7 +310,7 @@ export function mergeProfileBags(localBag, remoteBag) {
     Array.isArray(b.tagCovers) ? b.tagCovers : [],
     "tags",
   );
-  const reserved = new Set(listKeys.concat(["_tombstones", "known", "ratings", "tagCovers", "zufallFilters"]));
+  const reserved = new Set(listKeys.concat(["_tombstones", "known", "ratings", "filmTags", "profileMeta", "tagCovers", "favorite", "watchSwipeHint", "zufallFilters"]));
   const extraKeys = new Set([...Object.keys(a), ...Object.keys(b)]);
   extraKeys.forEach((k) => {
     if (reserved.has(k)) return;
