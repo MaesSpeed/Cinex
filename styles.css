@@ -7591,27 +7591,22 @@ button.tag-chip {
 
 .hist-trend-split {
   display: flex;
-  flex-wrap: nowrap;
-  gap: 0 3px;
+  flex-wrap: wrap;
+  gap: 3px 10px;
   justify-content: center;
-  font-size: 0.64rem;
-  line-height: 1.2;
-  letter-spacing: -0.02em;
+  align-items: baseline;
+  line-height: 1.25;
 }
 
-.hist-trend-split span + span::before {
-  content: "·";
-  margin-right: 3px;
+.hist-trend-split > span {
+  flex: 0 0 auto;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.hist-trend-sep {
   color: var(--muted);
   font-weight: 600;
-}
-
-@media (max-width: 320px) {
-  .hist-trend-split {
-    flex-wrap: wrap;
-    row-gap: 3px;
-    justify-content: center;
-  }
 }
 
 .hist-trend-soft {

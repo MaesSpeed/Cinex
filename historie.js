@@ -374,7 +374,13 @@
     if (!parts.length) {
       return softEmpty ? `<p class="hist-trend hist-trend-soft">Keine Sichtungen in diesem Zeitraum</p>` : "";
     }
-    return `<p class="hist-trend hist-trend-split">${parts.join(" ")}</p>`;
+    for (let i = 0; i < parts.length - 1; i += 1) {
+      parts[i] = parts[i].replace(
+        /<\/span>$/,
+        '<span class="hist-trend-sep" aria-hidden="true"> ·</span></span>',
+      );
+    }
+    return `<p class="hist-trend hist-trend-split">${parts.join("")}</p>`;
   }
 
   function kpiViewtime(cur, avg, intervalLabel) {
