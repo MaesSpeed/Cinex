@@ -7567,6 +7567,12 @@ button.tag-chip {
   font-size: 0.72rem;
 }
 
+.hist-series-kpi {
+  margin-top: 2px;
+  font-size: 0.7rem;
+  line-height: 1.2;
+}
+
 .hist-trend {
   margin: 4px 0 0;
   font-size: 0.72rem;
@@ -7586,8 +7592,17 @@ button.tag-chip {
 .hist-trend-split {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  column-gap: 6px;
+  row-gap: 2px;
   justify-content: center;
+  align-items: baseline;
+  line-height: 1.25;
+}
+
+.hist-trend-split > span {
+  flex: 0 0 auto;
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .hist-trend-soft {

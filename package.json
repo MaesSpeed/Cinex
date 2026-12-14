@@ -8,6 +8,8 @@
     "test:view-entries": "node --test scripts/test-view-entries.mjs",
     "test:tag-scope": "node --test scripts/test-tag-scope.mjs",
     "test:historie-followup": "node --test scripts/test-historie-followup.mjs",
+    "test:series-historie": "node --test scripts/test-series-historie.mjs",
+    "test:historie-trend-layout:browser": "node --test scripts/test-historie-trend-layout-browser.mjs",
     "test:sync-safety": "node --test scripts/test-sync-safety.mjs",
     "test:worker-sync": "node --test worker-sync/test/sync.test.mjs",
     "test:mobile-input-ios": "node --test scripts/test-mobile-input-ios.mjs",
@@ -17,7 +19,7 @@
     "test:series-sync": "node --test scripts/test-series-sync.mjs",
     "test:series-p3:browser": "node --test scripts/test-series-p3-browser.mjs",
     "test:film-search-budget:browser": "node --test scripts/test-film-search-budget-browser.mjs",
-    "test": "node --test scripts/test-known-sync.mjs scripts/test-known-sync-browser.mjs scripts/test-sync-safety.mjs scripts/test-tag-scope.mjs scripts/test-view-entries.mjs scripts/test-historie-followup.mjs scripts/test-mobile-input-ios.mjs scripts/test-zufall-filters-browser.mjs scripts/test-lists-mode-menu-browser.mjs scripts/test-video-search-browser.mjs scripts/test-film-search-budget-browser.mjs scripts/test-series-browser.mjs scripts/test-series-sync.mjs scripts/test-series-p3-browser.mjs worker/test/proxy.test.mjs worker-sync/test/sync.test.mjs",
+    "test": "node --test scripts/test-known-sync.mjs scripts/test-known-sync-browser.mjs scripts/test-sync-safety.mjs scripts/test-tag-scope.mjs scripts/test-view-entries.mjs scripts/test-historie-followup.mjs scripts/test-series-historie.mjs scripts/test-historie-trend-layout-browser.mjs scripts/test-mobile-input-ios.mjs scripts/test-zufall-filters-browser.mjs scripts/test-lists-mode-menu-browser.mjs scripts/test-video-search-browser.mjs scripts/test-film-search-budget-browser.mjs scripts/test-series-browser.mjs scripts/test-series-sync.mjs scripts/test-series-p3-browser.mjs worker/test/proxy.test.mjs worker-sync/test/sync.test.mjs",
     "test:zufall-filters:browser": "node --test scripts/test-zufall-filters-browser.mjs"
   },
   "devDependencies": {

@@ -113,6 +113,6 @@ test("Filme KPI and Top 5 ignore video history views", () => {
   const stats = model.stats;
   assert.equal(stats.count, 4);
   assert.equal(stats.films.complete, 2);
-  const top = [...stats.byFilm.values()].filter((row) => row.kind !== "video" && row.score > 0);
+  const top = [...stats.byFilm.values()].filter((row) => row.kind === "film" && row.score > 0);
   assert.equal(top.length, 2);
 });
