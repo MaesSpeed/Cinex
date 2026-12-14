@@ -200,6 +200,7 @@ test("P3: play saves episode, seen card, undo, date %, rated, double-tap, reload
   const play = page.locator('.sx-ep-play[data-episode="1"]').first();
   await play.click();
   await page.waitForSelector(".sx-ep-seen.is-seen");
+  assert.ok(await page.locator(".sx-ep-title.is-seen").count() >= 1);
   assert.match(await page.locator(".snackbar").innerText().catch(() => ""), /Angesehen|/);
 
   await page.locator('[data-act="list-tab"][data-id="seen"]').click();

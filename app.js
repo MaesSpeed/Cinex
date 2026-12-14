@@ -386,8 +386,14 @@
     });
     url.searchParams.delete("api_key");
     const now = Date.now();
+    trimWorkerRequestLog(now);
+    if (isWorkerMeteredDetailPath(path) && workerBudgetBlocked()) {
+      const err = new Error("worker-budget");
+      err.status = 429;
+      err.workerBudget = true;
+      throw err;
+    }
     workerRequestLog.push(now);
-    while (workerRequestLog.length && workerRequestLog[0] < now - 10000) workerRequestLog.shift();
     if (workerRateLimitUntil > now) {
       const err = new Error("rate-limited");
       err.status = 429;
@@ -418,10 +424,22 @@
     window.setTimeout(fn, delay);
   }
 
+  const WORKER_BUDGET_MAX_PER_10S = 20;
+
+  function trimWorkerRequestLog(now) {
+    const t = now != null ? now : Date.now();
+    while (workerRequestLog.length && workerRequestLog[0] < t - 10000) workerRequestLog.shift();
+  }
+
   function workerBudgetBlocked() {
     const now = Date.now();
-    while (workerRequestLog.length && workerRequestLog[0] < now - 10000) workerRequestLog.shift();
-    return workerRequestLog.length >= 20 || workerRateLimitUntil > now;
+    trimWorkerRequestLog(now);
+    return workerRequestLog.length >= WORKER_BUDGET_MAX_PER_10S || workerRateLimitUntil > now;
+  }
+
+  function isWorkerMeteredDetailPath(path) {
+    const p = String(path || "").replace(/\/+$/, "");
+    return /^\/movie\/\d+/.test(p) || /^\/tv\/\d+(\/season\/\d+)?$/.test(p);
   }
 
   const SEARCH_ENRICH_FIRST = 8;
@@ -531,7 +549,13 @@
   function requestLiveDetails(film) {
     if (!searchRowNeedsEnrich(film)) return null;
     const id = filmId(film);
+    const known = findFilm(id);
+    if (known && !searchRowNeedsEnrich(known)) {
+      liveDetailTried.add(id);
+      return Promise.resolve(known);
+    }
     if (detailInflight.has(id)) return detailInflight.get(id);
+    if (workerBudgetBlocked()) return null;
     const tmdb = Number(film.tmdb);
     const promise = proxyFetch(`/movie/${tmdb}`, { append_to_response: "credits" }).then((data) => {
       const next = filmFromMovieDetail(data);
@@ -544,7 +568,7 @@
     }).catch((err) => {
       if (err && err.status === 429) {
         scheduleAfterWorkerRateLimit(() => {
-          if (!liveDetailTried.has(id)) scheduleLiveDetails(film);
+          if (!liveDetailTried.has(id)) enqueueSearchEnrich([film], searchEnrichToken);
         });
       }
       return null;
@@ -556,16 +580,17 @@
   }
 
   function scheduleLiveDetails(film) {
-    const pending = requestLiveDetails(film);
-    if (!pending) return;
-    pending.then((stored) => {
-      if (!stored) return;
-      if (state.watchSheet) paintWatchSheetList();
-      if (state.screen === "lists") {
-        if (state.listTab === "seen" && state.justWatchedId && filmId(stored) === state.justWatchedId) render();
-        else refreshWatchList();
-      } else if (state.screen === "done") render();
-    });
+    if (!film) return;
+    enqueueSearchEnrich([film], searchEnrichToken);
+  }
+
+  function notifyLiveDetailStored(stored) {
+    if (!stored) return;
+    if (state.watchSheet) paintWatchSheetList();
+    if (state.screen === "lists") {
+      if (state.listTab === "seen" && state.justWatchedId && filmId(stored) === state.justWatchedId) render();
+      else refreshWatchList();
+    } else if (state.screen === "done") render();
   }
 
   const LIST_HYDRATE_CONCURRENCY = 4;
@@ -674,7 +699,15 @@
   }
 
   function pumpListFilmHydration() {
+    if (workerBudgetBlocked()) {
+      scheduleAfterWorkerRateLimit(() => pumpListFilmHydration());
+      return;
+    }
     while (listHydrateActive < LIST_HYDRATE_CONCURRENCY && listHydrateQueue.length) {
+      if (workerBudgetBlocked()) {
+        scheduleAfterWorkerRateLimit(() => pumpListFilmHydration());
+        break;
+      }
       const sid = listHydrateQueue[0];
       if (!sid) {
         listHydrateQueue.shift();
@@ -849,15 +882,27 @@
       return;
     }
     while (searchEnrichActive < SEARCH_ENRICH_CONCURRENCY && searchEnrichQueue.length) {
+      if (workerBudgetBlocked()) {
+        scheduleAfterWorkerRateLimit(() => pumpSearchEnrich());
+        break;
+      }
       const job = searchEnrichQueue.shift();
       if (!job || job.token !== searchEnrichToken) continue;
       const film = (state.searchHits || []).find((row) => filmId(row) === job.id);
-      if (!film || !searchRowNeedsEnrich(film)) continue;
+      if (!film || !searchRowNeedsEnrich(film)) {
+        searchEnrichQueued.delete(job.id);
+        continue;
+      }
       searchEnrichActive += 1;
       const pending = requestLiveDetails(film);
       Promise.resolve(pending).then((stored) => {
-        if (!stored && searchRowNeedsEnrich(film)) searchEnrichGaveUp.add(job.id);
+        if (stored) notifyLiveDetailStored(stored);
+        else if (searchRowNeedsEnrich(film) && workerBudgetBlocked()) {
+          searchEnrichQueued.delete(job.id);
+          searchEnrichQueue.unshift(job);
+        } else if (searchRowNeedsEnrich(film)) searchEnrichGaveUp.add(job.id);
       }).finally(() => {
+        searchEnrichQueued.delete(job.id);
         searchEnrichActive -= 1;
         pumpSearchEnrich();
       });
@@ -4920,6 +4965,10 @@
   let listCastSeq = 0;
 
   async function enrichListCast(films) {
+    if (state.watchSheet === "search" && remoteSearchAvailable() && !isSerienListsMode()) {
+      enqueueSearchEnrich(films, searchEnrichToken);
+      return;
+    }
     const seq = ++listCastSeq;
     const pending = (films || []).filter((film) => {
       const id = filmId(film);
@@ -4938,9 +4987,13 @@
     });
     if (!pending.length) return;
     let changed = false;
-    await Promise.all(pending.map(async (film) => {
+    for (const film of pending) {
       const id = filmId(film);
       castFetchTried.add(id);
+      if (workerBudgetBlocked()) {
+        scheduleAfterWorkerRateLimit(() => enrichListCast([film]));
+        continue;
+      }
       try {
         let names = [];
         if (remoteSearchAvailable()) {
@@ -4954,10 +5007,13 @@
           rememberFilm({ ...film, cast: names, castOrderFixed: 1 });
           changed = true;
         }
-      } catch {
-        /* keep empty cast line hidden */
+      } catch (err) {
+        if (err && err.status === 429) {
+          castFetchTried.delete(id);
+          scheduleAfterWorkerRateLimit(() => enrichListCast([film]));
+        }
       }
-    }));
+    }
     if (changed && seq === listCastSeq) patchFilmCastLines();
   }
 
@@ -8582,7 +8638,7 @@
       return `
         <div class="sx-ep-row">
           <span class="sx-ep-no">F${ep.n}</span>
-          <span class="sx-ep-title">${escapeHtml(title)}</span>
+          <span class="sx-ep-title${seriesEpisodeIsSeen(epId) ? " is-seen" : ""}">${escapeHtml(title)}</span>
           ${dur ? `<span class="sx-ep-dur">${escapeHtml(dur)}</span>` : "<span class=\"sx-ep-dur\"></span>"}
           ${seriesEpisodeSeenMarkHtml(epId)}
           ${seriesEpisodePlayButtonHtml(epId, seriesHid, seasonN, ep.n)}
@@ -15809,7 +15865,10 @@
       isSeriesEpisodeId,
       seriesEpisodeIsSeen,
       compactSeriesWatchlistRow,
-      workerRequestLog,
+      getWorkerRequestLog() {
+        trimWorkerRequestLog(Date.now());
+        return workerRequestLog.slice();
+      },
       workerBudgetBlocked,
     };
   }
