@@ -362,17 +362,17 @@
       return `<p class="hist-trend hist-trend-soft">Keine Sichtungen in diesem Zeitraum</p>`;
     }
     const parts = [];
-    if (Math.abs(dc) >= 0.05) {
-      const up = dc > 0;
-      parts.push(`<span class="${up ? "is-up" : "is-down"}">${up ? "▲" : "▼"} ${fmtNum(Math.abs(dc), 0)} kompl.</span>`);
-    }
-    if (Math.abs(dp) >= 0.05) {
-      const up = dp > 0;
-      parts.push(`<span class="${up ? "is-up" : "is-down"}">${up ? "▲" : "▼"} ${fmtNum(Math.abs(dp), 0)} teilw.</span>`);
-    }
-    if (Math.abs(de) >= 0.05) {
-      const up = de > 0;
-      parts.push(`<span class="${up ? "is-up" : "is-down"}">${up ? "▲" : "▼"} ${fmtNum(Math.abs(de), 0)} Folgen</span>`);
+    const addPart = (delta, label) => {
+      const n = Math.round(delta);
+      if (!n) return;
+      const up = n > 0;
+      parts.push(`<span class="${up ? "is-up" : "is-down"}">${up ? "▲" : "▼"} ${fmtNum(Math.abs(n), 0)} ${label}</span>`);
+    };
+    addPart(dc, "kompl.");
+    addPart(dp, "teilw.");
+    addPart(de, "Folgen");
+    if (!parts.length) {
+      return softEmpty ? `<p class="hist-trend hist-trend-soft">Keine Sichtungen in diesem Zeitraum</p>` : "";
     }
     return `<p class="hist-trend hist-trend-split">${parts.join(" ")}</p>`;
   }
