@@ -765,8 +765,17 @@
     wrap.innerHTML = renderSeriesSearchResultRow(row);
     const fresh = wrap.firstElementChild;
     if (fresh) {
+      const oldImg = el.querySelector(".poster img");
+      const newImg = fresh.querySelector(".poster img");
+      if (oldImg && newImg && oldImg.getAttribute("src")) {
+        newImg.src = oldImg.getAttribute("src");
+        newImg.removeAttribute("data-poster-src");
+      }
       el.replaceWith(fresh);
       paintSeriesWatchToggles();
+      if (newImg && newImg.hasAttribute("data-poster-src")) {
+        observeListPostersSoon(fresh);
+      }
     }
   }
 

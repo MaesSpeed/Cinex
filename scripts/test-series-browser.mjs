@@ -373,6 +373,37 @@ test("serien search H1: watchlist row in results does not freeze", async (t) => 
   assert.equal(mock.counts.movie, 0);
 });
 
+test("serien search: poster keeps src after detail row patch", async (t) => {
+  const { server, baseUrl } = await startStaticServer();
+  const mock = await startCountingProxy({ manyResults: true });
+  t.after(() => {
+    server.close();
+    mock.server.close();
+  });
+  const browser = await chromium.launch({ headless: true });
+  const page = await browser.newPage({ viewport: { width: 375, height: 667 }, hasTouch: true, isMobile: true });
+  t.after(async () => browser.close());
+  await loginTester(page, baseUrl, mock.proxyBase);
+  await switchToSerien(page);
+  await page.click('[data-act="watch-search-open"]');
+  await page.fill("[data-act=watch-search]", "serie");
+  await page.waitForSelector('.series-row[data-id="tv5000"]', { timeout: 8000 });
+  await page.waitForFunction(() => {
+    const row = document.querySelector('.series-row[data-id="tv5000"]');
+    if (!row) return false;
+    const meta = row.querySelector(".film-row-cast");
+    const img = row.querySelector(".poster img");
+    return meta && /Staffel/.test(meta.textContent || "") && img && img.hasAttribute("src");
+  }, { timeout: 10000 });
+  await page.waitForFunction(() => {
+    const row = document.querySelector('.series-row[data-id="tv5001"]');
+    if (!row) return false;
+    const meta = row.querySelector(".film-row-cast");
+    const img = row.querySelector(".poster img");
+    return meta && /Staffel/.test(meta.textContent || "") && img && img.hasAttribute("src");
+  }, { timeout: 10000 });
+});
+
 test("serien search H2: bounded requests under 429 tv detail flood", async (t) => {
   const { server, baseUrl } = await startStaticServer();
   const mock = await startCountingProxy({ tvFailStatus: 429, manyResults: true });
