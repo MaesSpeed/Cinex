@@ -4191,6 +4191,7 @@
       };
     }
     rows.unshift(entry);
+    clearProfileTombstone("seriesHistory", epId);
     saveSeriesHistory(rows);
     return entry;
   }
@@ -14612,6 +14613,7 @@
     if (act === "list-tab") {
       dismissWatchSwipeHint();
       state.listTab = t.dataset.id;
+      seriesExpandLastTapAt.clear();
       state.expandedFilmId = null;
       state.expandedSeriesId = null;
       state.expandedVideoId = null;
