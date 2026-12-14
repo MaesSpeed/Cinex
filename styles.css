@@ -8262,12 +8262,60 @@ body.has-footer.footer-open .scroll-top-btn {
 
 .sx-ep-row {
   display: grid;
-  grid-template-columns: 34px 1fr auto 40px;
+  grid-template-columns: 34px 1fr auto 24px 40px;
   gap: 8px;
   align-items: center;
   min-height: 44px;
   padding: 6px 0;
   border-bottom: 1px solid rgba(8, 114, 188, 0.1);
+}
+
+.sx-ep-seen {
+  width: 24px;
+  height: 24px;
+  flex-shrink: 0;
+}
+
+.sx-ep-seen.is-seen {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  background: var(--green-strong);
+  color: #fff;
+}
+
+.sx-ep-seen.is-seen svg {
+  width: 14px;
+  height: 14px;
+  stroke-width: 3;
+}
+
+.seen-ep-line {
+  margin: 2px 0 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.seen-ep-se,
+.series-rated-sub .seen-ep-se {
+  color: var(--blue);
+  font-weight: 700;
+}
+
+.series-rated-sub {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.film-list.series-mode .series-row .film-row-head,
+.film-list.series-mode .series-row .film-row-chevron {
+  touch-action: manipulation;
 }
 
 .sx-ep-no {
