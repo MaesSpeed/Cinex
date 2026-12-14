@@ -773,9 +773,8 @@
       }
       el.replaceWith(fresh);
       paintSeriesWatchToggles();
-      if (newImg && newImg.hasAttribute("data-poster-src")) {
-        observeListPostersSoon(fresh);
-      }
+      const list = watchSheetEl.querySelector("[data-role=watch-sheet-list]");
+      if (list) observeListPostersSoon(list);
     }
   }
 

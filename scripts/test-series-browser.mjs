@@ -373,9 +373,99 @@ test("serien search H1: watchlist row in results does not freeze", async (t) => 
   assert.equal(mock.counts.movie, 0);
 });
 
+function startSeriesPosterSearchProxy() {
+  const counts = { searchTv: 0, tvDetail: 0, movie: 0 };
+  let detailGateOpen = false;
+  const heldDetails = [];
+  const server = createServer((req, res) => {
+    const url = new URL(req.url, "http://127.0.0.1");
+    const path = url.pathname.replace(/\/+$/, "") || "/";
+    const headers = {
+      "Content-Type": "application/json; charset=utf-8",
+      "Access-Control-Allow-Origin": "*",
+    };
+    if (req.method === "OPTIONS") {
+      res.writeHead(204, headers);
+      res.end();
+      return;
+    }
+    if (path === "/__test/release-first-detail") {
+      detailGateOpen = true;
+      while (heldDetails.length) {
+        const job = heldDetails.shift();
+        job();
+      }
+      res.writeHead(204, headers);
+      res.end();
+      return;
+    }
+    if (path === "/search/tv") {
+      counts.searchTv += 1;
+      const results = Array.from({ length: 20 }, (_, i) => ({
+        id: 5000 + i,
+        name: `Serie ${i}`,
+        poster_path: "/p.jpg",
+        first_air_date: "2020-01-01",
+      }));
+      res.writeHead(200, headers);
+      res.end(JSON.stringify({ results }));
+      return;
+    }
+    if (path === "/search/movie") {
+      counts.movie += 1;
+      res.writeHead(200, headers);
+      res.end(JSON.stringify({ results: [] }));
+      return;
+    }
+    if (path.startsWith("/tv/") && !path.includes("/season/")) {
+      counts.tvDetail += 1;
+      const id = Number(path.split("/")[2]);
+      const body = JSON.stringify({
+        id,
+        name: `Serie ${id - 5000}`,
+        number_of_seasons: 2,
+        number_of_episodes: 10,
+        seasons: [{ season_number: 1, episode_count: 5 }, { season_number: 2, episode_count: 5 }],
+        poster_path: "/p.jpg",
+        first_air_date: "2020-01-01",
+      });
+      const send = () => {
+        res.writeHead(200, headers);
+        res.end(body);
+      };
+      if (!detailGateOpen) {
+        heldDetails.push(send);
+        return;
+      }
+      send();
+      return;
+    }
+    if (path.includes("/season/")) {
+      res.writeHead(200, headers);
+      res.end(JSON.stringify({ episodes: [{ episode_number: 1, name: "E1", runtime: 40 }] }));
+      return;
+    }
+    res.writeHead(404, headers);
+    res.end("{}");
+  });
+  return new Promise((resolve) => {
+    server.listen(0, "127.0.0.1", () => {
+      const { port } = server.address();
+      resolve({
+        server,
+        proxyBase: `http://127.0.0.1:${port}`,
+        counts,
+        releaseSeriesDetails() {
+          return fetch(`http://127.0.0.1:${port}/__test/release-first-detail`, { method: "POST" });
+        },
+      });
+    });
+  });
+}
+
 test("serien search: poster keeps src after detail row patch", async (t) => {
   const { server, baseUrl } = await startStaticServer();
-  const mock = await startCountingProxy({ manyResults: true });
+  const mock = await startSeriesPosterSearchProxy();
   t.after(() => {
     server.close();
     mock.server.close();
@@ -387,21 +477,28 @@ test("serien search: poster keeps src after detail row patch", async (t) => {
   await switchToSerien(page);
   await page.click('[data-act="watch-search-open"]');
   await page.fill("[data-act=watch-search]", "serie");
-  await page.waitForSelector('.series-row[data-id="tv5000"]', { timeout: 8000 });
+  const list = page.locator("[data-role=watch-sheet-list]");
+  await list.locator('.series-row[data-id="tv5000"]').waitFor({ timeout: 8000 });
+  await list.locator('.series-row[data-id="tv5012"]').waitFor({ timeout: 8000 });
+  await page.waitForFunction(() => {
+    const img = document.querySelector('.series-row[data-id="tv5012"] .poster img');
+    return img && img.hasAttribute("data-poster-src") && !img.hasAttribute("src");
+  });
+  await mock.releaseSeriesDetails();
   await page.waitForFunction(() => {
     const row = document.querySelector('.series-row[data-id="tv5000"]');
-    if (!row) return false;
-    const meta = row.querySelector(".film-row-cast");
-    const img = row.querySelector(".poster img");
-    return meta && /Staffel/.test(meta.textContent || "") && img && img.hasAttribute("src");
-  }, { timeout: 10000 });
+    const meta = row?.querySelector(".film-row-cast");
+    return meta && /Staffel/.test(meta.textContent || "");
+  });
   await page.waitForFunction(() => {
-    const row = document.querySelector('.series-row[data-id="tv5001"]');
-    if (!row) return false;
-    const meta = row.querySelector(".film-row-cast");
-    const img = row.querySelector(".poster img");
-    return meta && /Staffel/.test(meta.textContent || "") && img && img.hasAttribute("src");
-  }, { timeout: 10000 });
+    const img = document.querySelector('.series-row[data-id="tv5000"] .poster img');
+    return img && img.hasAttribute("src");
+  });
+  await list.locator('.series-row[data-id="tv5012"]').scrollIntoViewIfNeeded();
+  await page.waitForFunction(() => {
+    const img = document.querySelector('.series-row[data-id="tv5012"] .poster img');
+    return img && img.hasAttribute("src");
+  });
 });
 
 test("serien search H2: bounded requests under 429 tv detail flood", async (t) => {
