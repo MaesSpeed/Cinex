@@ -7567,6 +7567,12 @@ button.tag-chip {
   font-size: 0.72rem;
 }
 
+.hist-series-kpi {
+  margin-top: 2px;
+  font-size: 0.7rem;
+  line-height: 1.2;
+}
+
 .hist-trend {
   margin: 4px 0 0;
   font-size: 0.72rem;

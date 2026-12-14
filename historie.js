@@ -134,6 +134,32 @@
 
     history().forEach((row) => pushRow(row, "film"));
     videoHistory().forEach((row) => pushRow(row, "video"));
+
+    const seriesHistory = deps.seriesHistory || (() => []);
+    seriesHistory().forEach((row) => {
+      if (!row || !parseViewsList) return;
+      const views = parseViewsList(row);
+      const id = String(row.id || "");
+      const seriesId = String(row.seriesId || "");
+      const title = String(row.seriesTitle || row.title || "");
+      const rawMin = Number(row.min);
+      const minutes = Number.isFinite(rawMin) && rawMin > 0 ? rawMin : 0;
+      views.forEach((v) => {
+        out.push({
+          at: v.at,
+          f: v.f >= 0.9999 ? 1 : v.f,
+          id,
+          seriesId,
+          title,
+          genres: [],
+          cast: [],
+          meta: row,
+          kind: "series",
+          minutes,
+        });
+      });
+    });
+
     out.sort((a, b) => b.at - a.at);
     return out;
   }
@@ -165,7 +191,7 @@
   }
 
   function filmOnlyEvents(events) {
-    return events.filter((e) => e.kind !== "video");
+    return events.filter((e) => e.kind === "film");
   }
 
   function statsForEvents(events) {
@@ -178,6 +204,8 @@
     let filmPartialSum = 0;
     let filmFracSum = 0;
     let filmCount = 0;
+    let seriesEpisodes = 0;
+    const seriesIds = new Set();
     const byDay = new Map();
     const byFilm = new Map();
 
@@ -189,7 +217,7 @@
         partial += 1;
         partialSum += e.f;
       }
-      if (e.kind !== "video") {
+      if (e.kind === "film") {
         filmCount += 1;
         filmFracSum += e.f;
         if (e.f >= 0.9999) filmComplete += 1;
@@ -198,16 +226,16 @@
           filmPartialSum += e.f;
         }
       }
-      const day = startOfDay(e.at);
-      const slot = byDay.get(day) || { score: 0, complete: 0, partial: 0, partialSum: 0 };
-      slot.score += e.f;
-      if (e.f >= 0.9999) slot.complete += 1;
-      else {
-        slot.partial += 1;
-        slot.partialSum += e.f;
+      if (e.kind === "series") {
+        seriesEpisodes += 1;
+        if (e.seriesId) seriesIds.add(e.seriesId);
       }
+      const day = startOfDay(e.at);
+      const slot = byDay.get(day) || { viewMin: 0 };
+      slot.viewMin += mins;
       byDay.set(day, slot);
 
+      if (e.kind !== "film") return;
       const filmKey = deps.canonicalListFilmId ? deps.canonicalListFilmId(e.id) : e.id;
       const prev = byFilm.get(filmKey) || {
         complete: 0, partial: 0, partialSum: 0, score: 0, title: e.title, meta: e.meta, kind: e.kind, id: filmKey,
@@ -241,6 +269,10 @@
         partialAvg: filmPartialAvg,
         avgFrac: filmAvgFrac,
         count: filmCount,
+      },
+      series: {
+        episodes: seriesEpisodes,
+        seriesCount: seriesIds.size,
       },
       byDay,
       byFilm,
@@ -290,7 +322,15 @@
       complete: vals.reduce((s, v) => s + v.films.complete, 0) / n,
       partial: vals.reduce((s, v) => s + v.films.partial, 0) / n,
       partialAvg: vals.reduce((s, v) => s + v.films.partialAvg, 0) / n,
+      seriesEpisodes: vals.reduce((s, v) => s + (v.series ? v.series.episodes : 0), 0) / n,
     };
+  }
+
+  function seriesKpiLine(series) {
+    if (!series || series.episodes < 1) return "";
+    const folgen = series.episodes === 1 ? "1 Folge" : `${fmtNum(series.episodes, 0)} Folgen`;
+    const serien = series.seriesCount === 1 ? "1 Serie" : `${fmtNum(series.seriesCount, 0)} Serien`;
+    return `<p class="hist-kpi-sub hist-series-kpi">+ ${folgen} · ${serien}</p>`;
   }
 
   function trendHtml(delta, unit, invert, opts) {
@@ -311,10 +351,11 @@
     return `<p class="hist-trend ${cls}"><span aria-hidden="true">${arrow}</span> ${abs}${suffix} ${vs}</p>`;
   }
 
-  function trendFilmeHtml(cur, avg, softEmpty) {
+  function trendFilmeHtml(cur, avg, softEmpty, seriesEpisodes, avgSeriesEpisodes) {
     const dc = cur.complete - avg.complete;
     const dp = cur.partial - avg.partial;
-    if (Math.abs(dc) < 0.05 && Math.abs(dp) < 0.05) {
+    const de = Number.isFinite(avgSeriesEpisodes) ? seriesEpisodes - avgSeriesEpisodes : 0;
+    if (Math.abs(dc) < 0.05 && Math.abs(dp) < 0.05 && Math.abs(de) < 0.05) {
       return softEmpty ? `<p class="hist-trend hist-trend-soft">Keine Sichtungen in diesem Zeitraum</p>` : "";
     }
     if (softEmpty) {
@@ -328,6 +369,10 @@
     if (Math.abs(dp) >= 0.05) {
       const up = dp > 0;
       parts.push(`<span class="${up ? "is-up" : "is-down"}">${up ? "▲" : "▼"} ${fmtNum(Math.abs(dp), 0)} teilw.</span>`);
+    }
+    if (Math.abs(de) >= 0.05) {
+      const up = de > 0;
+      parts.push(`<span class="${up ? "is-up" : "is-down"}">${up ? "▲" : "▼"} ${fmtNum(Math.abs(de), 0)} Folgen</span>`);
     }
     return `<p class="hist-trend hist-trend-split">${parts.join(" ")}</p>`;
   }
@@ -350,9 +395,11 @@
 
   function kpiFilme(cur, avg, showTrend) {
     const films = cur.films || cur;
+    const series = cur.series || { episodes: 0, seriesCount: 0 };
     const partialPct = films.partial ? fmtPct(films.partialAvg) : "0";
     const avgPart = avg ? `Ø ${fmtNum(Math.round(avg.complete), 0)} komplett · ${fmtNum(Math.round(avg.partial), 0)} teilweise` : "";
     const trendCur = { complete: films.complete, partial: films.partial };
+    const avgEps = avg && Number.isFinite(avg.seriesEpisodes) ? avg.seriesEpisodes : null;
     return `
       <article class="hist-card hist-kpi hist-kpi-filme">
         <p class="hist-kpi-label">Filme</p>
@@ -360,27 +407,28 @@
           <p><strong>${fmtNum(films.complete, 0)}</strong> komplett</p>
           <p><strong>${fmtNum(films.partial, 0)}</strong> teilweise <span class="hist-muted">zu Ø ${partialPct} %</span></p>
         </div>
+        ${seriesKpiLine(series)}
         ${avgPart ? `<p class="hist-kpi-sub">${avgPart}</p>` : ""}
-        ${showTrend && avg ? trendFilmeHtml(trendCur, avg, films.count === 0) : ""}
+        ${showTrend && avg ? trendFilmeHtml(trendCur, avg, films.count === 0, series.episodes, avgEps) : ""}
       </article>
     `;
   }
 
   function topActivityCaption(byDay, weekStart) {
     let best = null;
-    let bestScore = -1;
+    let bestMin = -1;
     byDay.forEach((slot, dayTs) => {
-      if (slot.score > bestScore) {
-        bestScore = slot.score;
+      const vm = slot.viewMin || 0;
+      if (vm > bestMin) {
+        bestMin = vm;
         best = { dayTs, slot };
       }
     });
-    if (!best || bestScore <= 0) return "";
+    if (!best || bestMin <= 0) return "";
     const d = new Date(best.dayTs);
     const name = DAY_FULL[d.getDay()];
-    const avgP = best.slot.partial ? Math.round((best.slot.partialSum / best.slot.partial) * 100) : 0;
     const dateBit = weekStart != null ? "" : ` ${d.getDate()}.${d.getMonth() + 1}.`;
-    return `Top: ${name}${dateBit} (${best.slot.complete} komplett & ${best.slot.partial} teilweise mit Ø${avgP}%)`;
+    return `Top: ${name}${dateBit} · ${fmtHours(bestMin / 60)}`;
   }
 
   function heatLevel(score, max) {
@@ -399,9 +447,9 @@
       const ts = addDays(range.start, i);
       days.push({ ts, label: DAY_SHORT[new Date(ts).getDay()], slot: stats.byDay.get(startOfDay(ts)) });
     }
-    const max = Math.max(...days.map((d) => (d.slot ? d.slot.score : 0)), 0.001);
+    const max = Math.max(...days.map((d) => (d.slot ? d.slot.viewMin : 0)), 0.001);
     const cells = days.map((d) => {
-      const lvl = heatLevel(d.slot ? d.slot.score : 0, max);
+      const lvl = heatLevel(d.slot ? d.slot.viewMin : 0, max);
       return `<div class="hist-heat-cell lv-${lvl}" title="${esc(d.label)}"><span>${esc(d.label)}</span></div>`;
     }).join("");
     const kw = isoWeek(range.start);
@@ -414,7 +462,7 @@
       <article class="hist-card">
         <header class="hist-card-head">
           <h3>Aktivität</h3>
-          <p class="hist-card-sub">KW ${kw} · Heat nach Anteils-Score</p>
+          <p class="hist-card-sub">KW ${kw} · Heat nach Viewtime</p>
         </header>
         <div class="hist-heat-row">${cells}</div>
         <div class="hist-heat-legend" aria-hidden="true">
@@ -434,7 +482,7 @@
       d.setMonth(d.getMonth() + m, 1);
       months.push(startOfMonth(d.getTime()));
     }
-    const maxScore = Math.max(...[...stats.byDay.values()].map((s) => s.score), 0.001);
+    const maxScore = Math.max(...[...stats.byDay.values()].map((s) => s.viewMin || 0), 0.001);
     const cells = [];
     months.forEach((monthStart) => {
       const md = new Date(monthStart);
@@ -444,7 +492,7 @@
       for (let day = 1; day <= dim; day++) {
         const ts = startOfDay(new Date(md.getFullYear(), md.getMonth(), day).getTime());
         const slot = stats.byDay.get(ts);
-        const lvl = heatLevel(slot ? slot.score : 0, maxScore);
+        const lvl = heatLevel(slot ? slot.viewMin : 0, maxScore);
         grid += `<span class="hist-cal-day lv-${lvl}"></span>`;
       }
       cells.push(`<div class="hist-cal-month"><p>${label}</p><div class="hist-cal-grid">${grid}</div></div>`);
@@ -454,7 +502,7 @@
       <article class="hist-card">
         <header class="hist-card-head">
           <h3>Aktivität</h3>
-          <p class="hist-card-sub">Tage · Heat nach Anteils-Score</p>
+          <p class="hist-card-sub">Tage · Heat nach Viewtime</p>
         </header>
         <div class="hist-cal-wrap">${cells.join("")}</div>
         <div class="hist-heat-legend" aria-hidden="true">
@@ -675,7 +723,7 @@
     const byWd = Array.from({ length: 7 }, () => 0);
     events.forEach((e) => {
       const wd = new Date(e.at).getDay();
-      byWd[wd] += e.f;
+      byWd[wd] += e.minutes * e.f;
     });
     let bestIdx = 0;
     let maxScore = 0;
@@ -698,8 +746,8 @@
         if (new Date(t).getDay() === bestIdx) weekdays += 1;
       }
     }
-    const avgDay = weekdays ? maxScore / weekdays : 0;
-    return { name: DAY_FULL[bestIdx] || "—", avg: avgDay };
+    const avgDayHours = weekdays ? (maxScore / weekdays) / 60 : 0;
+    return { name: DAY_FULL[bestIdx] || "—", avg: avgDayHours };
   }
 
   function kpiTrioHtml(events, range) {
@@ -721,7 +769,7 @@
         <article class="hist-card hist-kpi hist-kpi-sm">
           <p class="hist-kpi-label">Lieblingstag</p>
           <p class="hist-kpi-value hist-kpi-day">${esc(fav.name)}</p>
-          <p class="hist-kpi-sub">Ø ${fmtNum(fav.avg, 1)}</p>
+          <p class="hist-kpi-sub">Ø ${fmtHours(fav.avg)}</p>
         </article>
       </div>
     `;
@@ -762,7 +810,7 @@
 
   function topFilmsHtml(byFilm) {
     const ranked = [...byFilm.values()]
-      .filter((row) => row.kind !== "video" && row.score > 0)
+      .filter((row) => row.kind === "film" && row.score > 0)
       .sort((a, b) => b.score - a.score)
       .slice(0, 5);
     if (!ranked.length) return "";
@@ -923,7 +971,7 @@
       body += kpiTrioHtml(all, range);
       const d = new Date(range.start);
       body += genresHtml(all, `Seit ${d.getFullYear()}`);
-      body += actorsHtml(all, "Gesamt");
+      body += actorsHtml(all, "Gesamt · nur Filme");
     }
 
     return `

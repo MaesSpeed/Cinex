@@ -11358,6 +11358,7 @@
     CinexHistorie.init({
       history,
       videoHistory,
+      seriesHistory,
       findFilm,
       listFilmOrPlaceholder,
       canonicalListFilmId,
