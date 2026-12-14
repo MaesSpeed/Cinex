@@ -39,6 +39,7 @@ const BB_DETAIL = {
     { season_number: 3, episode_count: 13 },
     { season_number: 4, episode_count: 13 },
     { season_number: 5, episode_count: 16 },
+    { season_number: 0, episode_count: 5 },
   ],
 };
 
@@ -191,6 +192,10 @@ test("serien: menu, search, watchlist, expand seasons and episodes", async (t) =
   assert.match(await page.locator("#watch-search-title").innerText(), /Serie suchen/);
   await page.fill("[data-act=watch-search]", "breaking");
   await page.waitForSelector('.series-row[data-id="tv1396"]', { timeout: 8000 });
+  await page.waitForFunction(() => {
+    const row = document.querySelector('.series-row[data-id="tv1396"] .film-row-cast');
+    return row && /5 Staffeln/.test(row.textContent || "");
+  }, { timeout: 8000 });
   assert.deepEqual(mock.tvCalls.filter(Boolean).length >= 1, true);
   assert.equal(mock.movieCalls.length, 0);
   await page.locator('[data-act="series-watch-toggle"][data-id="tv1396"]').click();
@@ -249,34 +254,147 @@ test("serien: worker 404 shows calm unavailable hint", async (t) => {
   await page.waitForFunction(() => /nicht erreichbar/i.test(document.body.innerText), { timeout: 8000 });
 });
 
-test("mergeProfileBags keeps seriesWatchlist and unknown keys", async (t) => {
-  const { server, baseUrl } = await startStaticServer();
-  t.after(() => server.close());
-  const browser = await chromium.launch({ headless: true });
-  const page = await browser.newPage();
-  t.after(async () => browser.close());
-  await page.goto(`${baseUrl}/?cinex_test=1`, { waitUntil: "load" });
-  const result = await page.evaluate(() => {
-    const api = window.__CINEX_TEST__;
-    const merged = api.mergeProfileBags(
-      {
-        watchlist: [{ id: "t1", at: 1 }],
-        seriesWatchlist: [{ id: "tv1", at: 5, title: "A" }],
-        futureBag: [{ id: "f1", at: 2, updatedAt: "2026-05-01T00:00:00.000Z" }],
-      },
-      {
-        watchlist: [{ id: "t1", at: 1 }],
-        seriesWatchlist: [{ id: "tv2", at: 9, title: "B" }],
-        futureBag: [{ id: "f2", at: 3, updatedAt: "2026-06-01T00:00:00.000Z" }],
-      },
-    );
-    return {
-      seriesIds: merged.seriesWatchlist.map((r) => r.id),
-      futureIds: merged.futureBag.map((r) => r.id),
-      watchLen: merged.watchlist.length,
+function startCountingProxy({ tvFailStatus, manyResults } = {}) {
+  const counts = { searchTv: 0, tvDetail: 0, movie: 0 };
+  const server = createServer((req, res) => {
+    const url = new URL(req.url, "http://127.0.0.1");
+    const path = url.pathname.replace(/\/+$/, "") || "/";
+    const headers = {
+      "Content-Type": "application/json; charset=utf-8",
+      "Access-Control-Allow-Origin": "*",
     };
+    if (req.method === "OPTIONS") {
+      res.writeHead(204, headers);
+      res.end();
+      return;
+    }
+    if (path === "/search/tv") {
+      counts.searchTv += 1;
+      const results = manyResults
+        ? Array.from({ length: 20 }, (_, i) => ({
+          id: 5000 + i,
+          name: `Serie ${i}`,
+          poster_path: "/p.jpg",
+          first_air_date: "2020-01-01",
+        }))
+        : BB_SEARCH.results;
+      res.writeHead(200, headers);
+      res.end(JSON.stringify({ results }));
+      return;
+    }
+    if (path === "/search/movie") {
+      counts.movie += 1;
+      res.writeHead(200, headers);
+      res.end(JSON.stringify({ results: [] }));
+      return;
+    }
+    if (path.startsWith("/tv/") && !path.includes("/season/")) {
+      counts.tvDetail += 1;
+      if (tvFailStatus) {
+        res.writeHead(tvFailStatus, headers);
+        res.end("{}");
+        return;
+      }
+      const id = Number(path.split("/")[2]);
+      res.writeHead(200, headers);
+      res.end(JSON.stringify({
+        id,
+        name: `Serie ${id}`,
+        number_of_seasons: 2,
+        number_of_episodes: 10,
+        seasons: [{ season_number: 1, episode_count: 5 }, { season_number: 2, episode_count: 5 }],
+        poster_path: "/p.jpg",
+        first_air_date: "2020-01-01",
+      }));
+      return;
+    }
+    if (path.includes("/season/")) {
+      res.writeHead(200, headers);
+      res.end(JSON.stringify({ episodes: [{ episode_number: 1, name: "E1", runtime: 40 }] }));
+      return;
+    }
+    res.writeHead(404, headers);
+    res.end("{}");
   });
-  assert.deepEqual(result.seriesIds, ["tv2", "tv1"]);
-  assert.deepEqual(result.futureIds.sort(), ["f1", "f2"]);
-  assert.equal(result.watchLen, 1);
+  return new Promise((resolve) => {
+    server.listen(0, "127.0.0.1", () => {
+      const { port } = server.address();
+      resolve({
+        server,
+        proxyBase: `http://127.0.0.1:${port}`,
+        counts,
+      });
+    });
+  });
+}
+
+test("serien search H1: watchlist row in results does not freeze", async (t) => {
+  const { server, baseUrl } = await startStaticServer();
+  const mock = await startCountingProxy();
+  t.after(() => {
+    server.close();
+    mock.server.close();
+  });
+  const browser = await chromium.launch({ headless: true });
+  const page = await browser.newPage({ viewport: { width: 375, height: 667 }, hasTouch: true, isMobile: true });
+  t.after(async () => browser.close());
+  await loginTester(page, baseUrl, mock.proxyBase);
+  await switchToSerien(page);
+  await page.evaluate(() => {
+    const api = window.__CINEX_TEST__;
+    api.saveSeriesWatchlist([{
+      id: "tv1396",
+      tmdb: 1396,
+      title: "Breaking Bad",
+      seasons: [{ n: 1, count: 7 }],
+      episodes: 62,
+      number_of_seasons: 5,
+      at: Date.now(),
+    }]);
+  });
+  const tvBefore = mock.counts.tvDetail;
+  for (let i = 0; i < 2; i += 1) {
+    await page.click('[data-act="watch-search-open"]');
+    await page.fill("[data-act=watch-search]", "b");
+    await page.waitForSelector('.series-row[data-id="tv1396"]', { timeout: 8000 });
+    await page.fill("[data-act=watch-search]", "");
+    await page.waitForTimeout(350);
+    await page.locator('[data-act="watch-sheet-close"]').click();
+    await page.waitForSelector(".film-list.series-mode");
+  }
+  const stillAlive = await page.evaluate(() => {
+    const t0 = performance.now();
+    let x = 0;
+    while (performance.now() - t0 < 80) x += 1;
+    return x > 0;
+  });
+  assert.equal(stillAlive, true);
+  assert.ok(mock.counts.tvDetail - tvBefore <= 2, `tv detail calls: ${mock.counts.tvDetail - tvBefore}`);
+  assert.equal(mock.counts.movie, 0);
+});
+
+test("serien search H2: bounded requests under 429 tv detail flood", async (t) => {
+  const { server, baseUrl } = await startStaticServer();
+  const mock = await startCountingProxy({ tvFailStatus: 429, manyResults: true });
+  t.after(() => {
+    server.close();
+    mock.server.close();
+  });
+  const browser = await chromium.launch({ headless: true });
+  const page = await browser.newPage({ viewport: { width: 412, height: 915 }, hasTouch: true, isMobile: true });
+  t.after(async () => browser.close());
+  await loginTester(page, baseUrl, mock.proxyBase);
+  await switchToSerien(page);
+  await page.click('[data-act="watch-search-open"]');
+  await page.fill("[data-act=watch-search]", "serie");
+  await page.waitForSelector(".series-row", { timeout: 8000 });
+  const start = Date.now();
+  while (Date.now() - start < 6000) {
+    await page.waitForTimeout(250);
+  }
+  const total = mock.counts.searchTv + mock.counts.tvDetail + mock.counts.movie;
+  assert.equal(mock.counts.searchTv, 1);
+  assert.equal(mock.counts.movie, 0);
+  assert.ok(mock.counts.tvDetail <= 12, `tvDetail=${mock.counts.tvDetail}`);
+  assert.ok(total <= 14, `total requests ${total}`);
 });

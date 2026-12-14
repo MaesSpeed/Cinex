@@ -84,3 +84,36 @@ test("app mergeProfileBags matches module; watchlist keeps 270 visible rows", as
   assert.equal(result.watchlistLen, 270);
   assert.equal(result.proxy, "https://cinex-search.iammrspeed.workers.dev");
 });
+
+test("app mergeProfileBags: seriesWatchlist and unknown profile keys", async (t) => {
+  const { server, baseUrl } = await startStaticServer();
+  t.after(() => server.close());
+  const browser = await chromium.launch({ headless: true });
+  const page = await browser.newPage();
+  t.after(async () => browser.close());
+  await page.goto(`${baseUrl}/?cinex_test=1`, { waitUntil: "load" });
+  await page.waitForFunction(() => window.__CINEX_TEST__);
+  const result = await page.evaluate(() => {
+    const api = window.__CINEX_TEST__;
+    const seriesMerged = api.mergeProfileBags(
+      { seriesWatchlist: [{ id: "tv1", at: 10, title: "A" }] },
+      { seriesWatchlist: [{ id: "tv2", at: 20, title: "B" }] },
+    );
+    const futureMerged = api.mergeProfileBags(
+      { futureList: [{ id: "a", at: 1, updatedAt: "2026-01-01T00:00:00.000Z" }] },
+      { futureList: [{ id: "b", at: 2, updatedAt: "2026-01-02T00:00:00.000Z" }] },
+    );
+    const zufallMerged = api.mergeProfileBags(
+      { zufallFilters: { dauerOn: true, updatedAt: "2020-01-01T00:00:00.000Z" } },
+      { zufallFilters: { dauerOn: false, updatedAt: "2021-01-01T00:00:00.000Z" } },
+    );
+    return {
+      seriesIds: seriesMerged.seriesWatchlist.map((r) => r.id),
+      futureIds: futureMerged.futureList.map((r) => r.id).sort(),
+      hasZufall: Object.prototype.hasOwnProperty.call(zufallMerged, "zufallFilters"),
+    };
+  });
+  assert.deepEqual(result.seriesIds, ["tv2", "tv1"]);
+  assert.deepEqual(result.futureIds, ["a", "b"]);
+  assert.equal(result.hasZufall, false);
+});

@@ -14,7 +14,7 @@
     "test:lists-mode-menu:browser": "node --test scripts/test-lists-mode-menu-browser.mjs",
     "test:video-search:browser": "node --test scripts/test-video-search-browser.mjs",
     "test:series:browser": "node --test scripts/test-series-browser.mjs",
-    "test": "node --test scripts/test-known-sync.mjs scripts/test-sync-safety.mjs scripts/test-tag-scope.mjs scripts/test-view-entries.mjs scripts/test-historie-followup.mjs scripts/test-mobile-input-ios.mjs scripts/test-zufall-filters-browser.mjs scripts/test-lists-mode-menu-browser.mjs scripts/test-video-search-browser.mjs scripts/test-series-browser.mjs worker/test/proxy.test.mjs worker-sync/test/sync.test.mjs",
+    "test": "node --test scripts/test-known-sync.mjs scripts/test-known-sync-browser.mjs scripts/test-sync-safety.mjs scripts/test-tag-scope.mjs scripts/test-view-entries.mjs scripts/test-historie-followup.mjs scripts/test-mobile-input-ios.mjs scripts/test-zufall-filters-browser.mjs scripts/test-lists-mode-menu-browser.mjs scripts/test-video-search-browser.mjs scripts/test-series-browser.mjs worker/test/proxy.test.mjs worker-sync/test/sync.test.mjs",
     "test:zufall-filters:browser": "node --test scripts/test-zufall-filters-browser.mjs"
   },
   "devDependencies": {
