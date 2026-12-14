@@ -7592,7 +7592,8 @@ button.tag-chip {
 .hist-trend-split {
   display: flex;
   flex-wrap: wrap;
-  gap: 3px 10px;
+  column-gap: 6px;
+  row-gap: 2px;
   justify-content: center;
   align-items: baseline;
   line-height: 1.25;
@@ -7602,11 +7603,6 @@ button.tag-chip {
   flex: 0 0 auto;
   flex-shrink: 0;
   white-space: nowrap;
-}
-
-.hist-trend-sep {
-  color: var(--muted);
-  font-weight: 600;
 }
 
 .hist-trend-soft {
