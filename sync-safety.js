@@ -13,6 +13,7 @@
     videoWatchlist: "videoWatchlist",
     videoQueue: "videoQueue",
     videoHistory: "videoHistory",
+    seriesWatchlist: "seriesWatchlist",
   };
   var FILM_TAG_META = { updatedAt: 1, deleted: 1, id: 1, at: 1 };
 

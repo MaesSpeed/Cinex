@@ -246,6 +246,22 @@ test("sortListRowsByAt: missing at last, tie-break id", () => {
   );
 });
 
+test("seriesWatchlist merges and sorts by at desc", () => {
+  const merged = mergeProfileBags(
+    { seriesWatchlist: [{ id: "tv1", at: 10, title: "A" }] },
+    { seriesWatchlist: [{ id: "tv2", at: 20, title: "B" }] },
+  );
+  assert.deepEqual(merged.seriesWatchlist.map((r) => r.id), ["tv2", "tv1"]);
+});
+
+test("unknown list keys pass through mergeProfileBags", () => {
+  const merged = mergeProfileBags(
+    { futureList: [{ id: "a", at: 1, updatedAt: "2026-01-01T00:00:00.000Z" }] },
+    { futureList: [{ id: "b", at: 2, updatedAt: "2026-01-02T00:00:00.000Z" }] },
+  );
+  assert.deepEqual(merged.futureList.map((r) => r.id).sort(), ["a", "b"]);
+});
+
 test("tagCovers merge keeps array shape", () => {
   const local = {
     tagCovers: [{ id: "cov-a", poster: "https://example.test/a.jpg", updatedAt: "2026-10-10T00:00:00.000Z" }],

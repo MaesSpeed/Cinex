@@ -70,12 +70,25 @@ test("lists mode switches via avatar menu; title-row switch removed", async (t) 
   await page.waitForSelector(".acct-menu:not([hidden])");
 
   const filmeRow = page.locator('.acct-menu-mode[data-id="filme"]');
+  const serienRow = page.locator('.acct-menu-mode[data-id="serien"]');
   const videosRow = page.locator('.acct-menu-mode[data-id="videos"]');
   await filmeRow.waitFor();
   assert.equal(await filmeRow.getAttribute("aria-checked"), "true");
+  assert.equal(await serienRow.getAttribute("aria-checked"), "false");
   assert.equal(await videosRow.getAttribute("aria-checked"), "false");
+  assert.equal(await page.locator(".acct-menu-mode").count(), 3);
   assert.equal(await page.locator(".acct-menu-mode-check").count(), 1);
 
+  await serienRow.click();
+  await page.waitForSelector(".film-list.series-mode");
+  await page.click('[data-act="account-menu"]');
+  await page.waitForSelector(".acct-menu:not([hidden])");
+  assert.equal(await serienRow.getAttribute("aria-checked"), "true");
+  await page.locator('.acct-menu-mode[data-id="filme"]').click();
+  await page.waitForFunction(() => !document.querySelector(".film-list.series-mode"));
+
+  await page.click('[data-act="account-menu"]');
+  await page.waitForSelector(".acct-menu:not([hidden])");
   await videosRow.click();
   await page.waitForSelector(".film-list.video-mode");
   assert.equal(await page.locator(".acct-menu[hidden]").count(), 1);

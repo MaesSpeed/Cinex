@@ -99,6 +99,27 @@ test("person search and movie details stay on the allowlist", async () => {
   assert.equal(blocked.url.searchParams.has("append_to_response"), false);
 });
 
+test("tv search, details and season stay on the allowlist", async () => {
+  const paths = [];
+  const fetchImpl = (url) => {
+    paths.push(new URL(url).pathname);
+    return Promise.resolve(new Response(JSON.stringify({
+      results: [{ id: 1396, name: "Breaking Bad" }],
+      id: 1396,
+      episodes: [{ id: 1, episode_number: 1, name: "Pilot" }],
+    }), { status: 200, headers: { "Content-Type": "application/json" } }));
+  };
+  assert.equal((await call("/search/tv?query=breaking&page=2", { fetchImpl })).status, 200);
+  assert.equal((await call("/tv/1396", { fetchImpl })).status, 200);
+  assert.equal((await call("/tv/1396/season/1", { fetchImpl })).status, 200);
+  assert.equal((await call("/tv/1396/season/100", { fetchImpl })).status, 404);
+  assert.equal((await call("/tv/foo/season/1", { fetchImpl })).status, 404);
+  assert.deepEqual(paths, ["/3/search/tv", "/3/tv/1396", "/3/tv/1396/season/1"]);
+  const searchUrl = buildUpstream("/search/tv", new URLSearchParams("query=Bad"), KEY).url;
+  assert.equal(searchUrl.searchParams.get("query"), "Bad");
+  assert.equal(searchUrl.searchParams.get("page"), "1");
+});
+
 test("person movie credits stay on the allowlist", async () => {
   const paths = [];
   const fetchImpl = (url) => {
