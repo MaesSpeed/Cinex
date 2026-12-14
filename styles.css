@@ -8201,3 +8201,125 @@ body.has-footer.footer-open .scroll-top-btn {
     font-size: 16px;
   }
 }
+
+.film-list.series-mode .series-row .film-row-titleline {
+  align-items: center;
+}
+
+.film-list.series-mode .series-row .duration-pill {
+  margin-left: 6px;
+}
+
+.film-list.series-mode .series-row .film-row-cast {
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.sx-seasons {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 8px;
+  padding: 4px 2px 10px;
+  margin: 0 -2px;
+  -webkit-overflow-scrolling: touch;
+}
+
+.sx-seasons--spread .sx-season-chip {
+  flex: 1 1 0;
+  min-width: 36px;
+}
+
+.sx-seasons--scroll {
+  overflow-x: auto;
+}
+
+.sx-seasons--scroll .sx-season-chip {
+  flex: 0 0 auto;
+  min-width: 44px;
+}
+
+.sx-season-chip {
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(8, 114, 188, 0.38);
+  background: #fff;
+  color: var(--blue);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.sx-season-chip.is-active {
+  background: #e8f3fc;
+  border-color: #d4926a;
+  box-shadow: 0 0 0 1px #d4926a inset;
+}
+
+.sx-ep-list {
+  border-top: 1px solid rgba(8, 114, 188, 0.12);
+}
+
+.sx-ep-row {
+  display: grid;
+  grid-template-columns: 34px 1fr auto 40px;
+  gap: 8px;
+  align-items: center;
+  min-height: 44px;
+  padding: 6px 0;
+  border-bottom: 1px solid rgba(8, 114, 188, 0.1);
+}
+
+.sx-ep-no {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--muted);
+}
+
+.sx-ep-title {
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sx-ep-dur {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.sx-ep-play {
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.sx-ep-play-ico {
+  display: block;
+  width: 32px;
+  height: 32px;
+}
+
+.sx-ep-play-ico .enamel-play-svg {
+  width: 32px;
+  height: 32px;
+}
+
+.sx-ep-hint {
+  margin: 8px 0 4px;
+}
+
+.watch-add-chip.watch-zufall-chip:disabled {
+  opacity: 0.42;
+  pointer-events: none;
+}

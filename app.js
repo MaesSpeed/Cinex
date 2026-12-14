@@ -408,6 +408,13 @@
   let searchEnrichScrollTarget = null;
   let searchEnrichScrollHandler = null;
   let searchEnrichScrollFrame = 0;
+  const seriesSeasonCache = new Map();
+  const seriesSeasonMeta = new Map();
+  const seriesDetailInflight = new Map();
+  const seriesSearchDetailTried = new Set();
+  let seriesSearchEnrichQueue = [];
+  let seriesSearchEnrichActive = 0;
+  let seriesSearchEnrichToken = 0;
 
   function searchRowNeedsEnrich(film) {
     if (!film || !remoteSearchAvailable()) return false;
@@ -724,6 +731,45 @@
     unbindSearchRowEnrich();
   }
 
+  function beginSeriesSearchEnrichCycle() {
+    seriesSearchEnrichToken += 1;
+    seriesSearchEnrichQueue = [];
+    seriesSearchEnrichActive = 0;
+    seriesSearchDetailTried.clear();
+  }
+
+  function seriesSearchRowComplete(row) {
+    return !!(row && Array.isArray(row.seasons) && row.seasons.length && Number(row.episodes) > 0);
+  }
+
+  function patchSeriesSearchHitMeta(hid, snap) {
+    if (!hid || !snap || !Array.isArray(state.searchHits)) return;
+    state.searchHits = state.searchHits.map((row) => (
+      seriesId(row) === hid ? mergeSeriesSnapshot(row, snap) : row
+    ));
+  }
+
+  function markSeriesSearchDetailDone(hid, snap) {
+    if (!hid) return;
+    seriesSearchDetailTried.add(hid);
+    if (snap) patchSeriesSearchHitMeta(hid, snap);
+  }
+
+  function patchSeriesSearchRowInDom(hid) {
+    if (!watchSheetEl || !hid) return;
+    const row = (state.searchHits || []).find((item) => seriesId(item) === hid);
+    if (!row) return;
+    const el = watchSheetEl.querySelector(`.film-row[data-id="${CSS.escape(hid)}"]`);
+    if (!el) return;
+    const wrap = document.createElement("div");
+    wrap.innerHTML = renderSeriesSearchResultRow(row);
+    const fresh = wrap.firstElementChild;
+    if (fresh) {
+      el.replaceWith(fresh);
+      paintSeriesWatchToggles();
+    }
+  }
+
   function enqueueSearchEnrich(films, token) {
     for (const film of films || []) {
       if (token !== searchEnrichToken) return;
@@ -785,6 +831,7 @@
 
   function bindSearchRowEnrich() {
     unbindSearchRowEnrich();
+    if (isSerienListsMode()) return;
     if (state.watchSheet !== "search" || state.searchStatus === "loading") return;
     if (!remoteSearchAvailable() || !watchSheetEl) return;
     const list = watchSheetEl.querySelector("[data-role=watch-sheet-list]");
@@ -846,6 +893,91 @@
     if (!src) return "";
     if (!size) return String(src);
     return String(src).replace(/^(https:\/\/image\.tmdb\.org\/t\/p\/)w\d+\//, `$1${size}/`);
+  }
+
+  function seriesId(series) {
+    if (!series) return "";
+    if (series.id != null) return String(series.id);
+    const tmdb = Number(series.tmdb);
+    return Number.isFinite(tmdb) && tmdb > 0 ? `tv${tmdb}` : "";
+  }
+
+  function isSeriesEntityId(id) {
+    return String(id || "").startsWith("tv");
+  }
+
+  function seasonCountLabel(n) {
+    const count = Number(n) || 0;
+    if (count < 1) return "";
+    return count === 1 ? "1 Staffel" : `${count} Staffeln`;
+  }
+
+  function seasonCountForSeries(series) {
+    if (!series) return 0;
+    const fromApi = Number(series.number_of_seasons);
+    if (Number.isFinite(fromApi) && fromApi > 0) return fromApi;
+    if (Array.isArray(series.seasons) && series.seasons.length) {
+      return series.seasons.filter((s) => Number(s.n) > 0).length;
+    }
+    return 0;
+  }
+
+  function episodeCountLabel(n) {
+    const count = Number(n) || 0;
+    if (count < 1) return "";
+    return count === 1 ? "1 Folge" : `${count} Folgen`;
+  }
+
+  function seasonsFromTmdbList(rawSeasons) {
+    const rows = (Array.isArray(rawSeasons) ? rawSeasons : [])
+      .filter((s) => s && Number.isFinite(Number(s.season_number)))
+      .map((s) => ({
+        n: Number(s.season_number),
+        count: Number(s.episode_count) || 0,
+      }));
+    const regular = rows.filter((s) => s.n > 0).sort((a, b) => a.n - b.n);
+    const specials = rows.filter((s) => s.n === 0);
+    return regular.concat(specials);
+  }
+
+  function defaultEpisodeMinutes(data) {
+    const run = data && data.episode_run_time;
+    if (Array.isArray(run) && run.length) {
+      const n = Number(run[0]);
+      if (Number.isFinite(n) && n > 0) return n;
+    }
+    return 0;
+  }
+
+  function fromTmdbTv(raw) {
+    if (!raw || raw.id == null) return null;
+    const year = raw.first_air_date ? Number(String(raw.first_air_date).slice(0, 4)) : 0;
+    return {
+      id: `tv${raw.id}`,
+      tmdb: raw.id,
+      title: raw.name || raw.original_name || "Serie",
+      poster: tmdbPoster(raw.poster_path),
+      poster_path: raw.poster_path || "",
+      year: Number.isFinite(year) ? year : 0,
+      first_air_date: raw.first_air_date || "",
+      popularity: Number(raw.popularity) || 0,
+      vote_count: Number(raw.vote_count) || 0,
+    };
+  }
+
+  function seriesSnapshotFromTmdbDetail(data) {
+    if (!data || data.id == null) return null;
+      const base = fromTmdbTv(data);
+    if (!base) return null;
+    const seasons = seasonsFromTmdbList(data.seasons);
+    const eps = Number(data.number_of_episodes) || seasons.reduce((sum, s) => sum + (s.count || 0), 0);
+    const regularCount = Number(data.number_of_seasons) || seasons.filter((s) => s.n > 0).length;
+    return Object.assign({}, base, {
+      seasons,
+      episodes: eps,
+      min: defaultEpisodeMinutes(data),
+      number_of_seasons: regularCount,
+    });
   }
 
   function fromTmdbMovie(raw) {
@@ -1055,17 +1187,19 @@
     cloud: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7.5 18h9.2a4.3 4.3 0 0 0 .6-8.55 5.5 5.5 0 0 0-10.55 1.7A3.7 3.7 0 0 0 7.5 18z"/></svg>`,
     menu: `<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5.5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="18.5" cy="12" r="1.7"/></svg>`,
     chevron: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>`,
+    chevronRight: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>`,
     chevronUp: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 15 6-6 6 6"/></svg>`,
     richtung: `<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M19.9 3.55 3.35 10.05c-.72.29-.68 1.32.06 1.55l6.15 1.84 1.84 6.15c.23.74 1.26.78 1.55.06l6.5-16.55c.28-.7-.35-1.33-1.05-1.05z"/></svg>`,
     bookmark: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round" aria-hidden="true"><path d="M7 4.2h10c.55 0 1 .45 1 1V20l-6-3.5L6 20V5.2c0-.55.45-1 1-1z"/></svg>`,
     bookmarkOn: `<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M7 3.5h10c.83 0 1.5.67 1.5 1.5V21l-6.5-3.8L5.5 21V5c0-.83.67-1.5 1.5-1.5z"/></svg>`,
     modeFilme: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 5v14M17 5v14"/><path d="M3 10h4M17 10h4M3 14h4M17 14h4"/></svg>`,
     modeVideos: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="6" width="18" height="12" rx="2"/><path d="M10 9.5v5l5-2.5-5-2.5z" fill="currentColor" stroke="none"/></svg>`,
+    modeSerien: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="5" width="16" height="11" rx="1.5"/><path d="M8 19h8"/><path d="M12 16v3"/><path d="M10.5 10.5l4 2.5-4 2.5z" fill="currentColor" stroke="none"/></svg>`,
   };
 
-  /** Listen-Modi im Avatar-Menü (P2: { id: "serien", label: "Serien", icon: "modeSerien" } ergänzen) */
   const LIST_MODES = [
     { id: "filme", label: "Filme", icon: "modeFilme" },
+    { id: "serien", label: "Serien", icon: "modeSerien" },
     { id: "videos", label: "Videos", icon: "modeVideos" },
   ];
 
@@ -1496,6 +1630,8 @@
     tagCoverSheet: false,
     tagCoverCandidate: null,
     expandedFilmId: null,
+    expandedSeriesId: null,
+    seriesSeasonPick: {},
     listsMode: "filme",
     tagManageScope: "film",
     expandedVideoId: null,
@@ -2135,7 +2271,7 @@
   const SYNC_PULL_INTERVAL_MS = 5 * 60 * 1000;
   const SYNC_PROFILE_SUFFIXES = [
     "watchlist", "queue", "history", "ratings", "tags", "filmTags", "tagCovers",
-    "favorite", "known", "videoWatchlist", "videoQueue", "videoHistory", "watchSwipeHint",
+    "favorite", "known", "videoWatchlist", "videoQueue", "videoHistory", "seriesWatchlist", "watchSwipeHint",
     "profileMeta",
   ];
 
@@ -2559,7 +2695,7 @@
   }
 
   /** Watchlist / Demnächst / video lists: newest `at` first; tie-break id; rows without `at` last. */
-  const LIST_ORDER_BY_AT_KEYS = new Set(["watchlist", "queue", "videoWatchlist", "videoQueue"]);
+  const LIST_ORDER_BY_AT_KEYS = new Set(["watchlist", "queue", "videoWatchlist", "videoQueue", "seriesWatchlist"]);
 
   function sortListRowsByAt(rows) {
     const arr = Array.isArray(rows) ? rows : [];
@@ -2621,6 +2757,7 @@
     videoWatchlist: "videoWatchlist",
     videoQueue: "videoQueue",
     videoHistory: "videoHistory",
+    seriesWatchlist: "seriesWatchlist",
   };
 
   function mergeRatings(localMap, remoteMap) {
@@ -2726,7 +2863,11 @@
     const a = localBag || {};
     const b = remoteBag || {};
     const out = {};
-    const listKeys = ["watchlist", "queue", "history", "tags", "videoWatchlist", "videoQueue", "videoHistory"];
+    const listKeys = ["watchlist", "queue", "history", "tags", "videoWatchlist", "videoQueue", "videoHistory", "seriesWatchlist"];
+    const reserved = new Set(listKeys.concat([
+      "_tombstones", "known", "ratings", "filmTags", "profileMeta", "tagCovers", "favorite", "watchSwipeHint",
+      "zufallFilters",
+    ]));
     listKeys.forEach((k) => {
       out[k] = mergeArrayById(a[k], b[k], k === "tags" ? "tags" : "list");
     });
@@ -2779,6 +2920,21 @@
     if (favoriteMerged != null) out.favorite = favoriteMerged;
     const hintMerged = mergeObjectsLww(a.watchSwipeHint, b.watchSwipeHint);
     if (hintMerged != null) out.watchSwipeHint = hintMerged;
+    const extraKeys = new Set([...Object.keys(a), ...Object.keys(b)]);
+    extraKeys.forEach((k) => {
+      if (reserved.has(k)) return;
+      const va = a[k];
+      const vb = b[k];
+      if (Array.isArray(va) || Array.isArray(vb)) {
+        out[k] = mergeArrayById(va, vb, "list");
+        const kind = SYNC_LIST_TOMBSTONE_KIND[k] || k;
+        out[k] = applyListTombstones(out[k], kind, tombLookup);
+        if (LIST_ORDER_BY_AT_KEYS.has(k)) out[k] = sortListRowsByAt(out[k]);
+      } else {
+        const merged = mergeObjectsLww(va, vb);
+        if (merged != null) out[k] = merged;
+      }
+    });
     return out;
   }
 
@@ -3715,6 +3871,263 @@
     return removed;
   }
 
+  function seriesWatchlist() {
+    return loadJson(pkey("seriesWatchlist"), []);
+  }
+
+  function saveSeriesWatchlist(list) {
+    const now = nowIso();
+    const stamped = (Array.isArray(list) ? list : []).map((row) => (
+      row && typeof row === "object" ? Object.assign({}, row, { updatedAt: row.updatedAt || now }) : row
+    ));
+    saveJson(pkey("seriesWatchlist"), stamped);
+    scheduleDebouncedSync();
+  }
+
+  function findSeries(id) {
+    const hid = seriesId(id) || String(id || "");
+    return seriesWatchlist().find((row) => seriesId(row) === hid) || null;
+  }
+
+  function mergeSeriesSnapshot(existing, next) {
+    const base = Object.assign({}, existing || {}, next || {});
+    if (next && Array.isArray(next.seasons) && next.seasons.length) base.seasons = next.seasons;
+    if (next && Number(next.episodes) > 0) base.episodes = Number(next.episodes);
+    if (next && Number(next.min) > 0) base.min = Number(next.min);
+    return base;
+  }
+
+  function upsertSeriesWatchlistRow(snapshot) {
+    if (!snapshot || !seriesId(snapshot)) return false;
+    const hid = seriesId(snapshot);
+    const list = seriesWatchlist();
+    const idx = list.findIndex((row) => seriesId(row) === hid);
+    const at = Date.now();
+    if (idx >= 0) {
+      const merged = mergeSeriesSnapshot(list[idx], snapshot);
+      list[idx] = Object.assign({}, merged, { id: hid, at: list[idx].at || at });
+      saveSeriesWatchlist(list);
+      return true;
+    }
+    list.unshift(Object.assign({}, snapshot, { id: hid, at }));
+    saveSeriesWatchlist(list);
+    return true;
+  }
+
+  function removeSeriesFromWatchlist(id) {
+    const hid = seriesId(id) || String(id || "");
+    const before = seriesWatchlist();
+    const next = before.filter((row) => seriesId(row) !== hid);
+    if (next.length === before.length) return false;
+    markProfileTombstone("seriesWatchlist", hid);
+    saveSeriesWatchlist(next);
+    if (state.expandedSeriesId === hid) state.expandedSeriesId = null;
+    return true;
+  }
+
+  function isOnSeriesWatchlist(series) {
+    const hid = seriesId(series);
+    if (!hid) return false;
+    return seriesWatchlist().some((row) => seriesId(row) === hid);
+  }
+
+  function sortSeriesWatchlistRows(rows) {
+    return sortListRowsByAt(Array.isArray(rows) ? rows : []);
+  }
+
+  function seriesRowWithPoster(row) {
+    if (!row) return null;
+    let poster = row.poster || "";
+    if (!poster && row.poster_path) poster = tmdbPoster(row.poster_path);
+    if (poster) return Object.assign({}, row, { poster });
+    return row;
+  }
+
+  function findSeriesForSearch(id) {
+    const hid = seriesId(id) || String(id || "");
+    const fromList = findSeries(hid);
+    if (fromList) return seriesRowWithPoster(fromList);
+    const hit = (state.searchHits || []).find((row) => seriesId(row) === hid);
+    return hit ? seriesRowWithPoster(hit) : null;
+  }
+
+  function selectedSeriesSeason(series) {
+    const id = seriesId(series);
+    if (!id) return 1;
+    const picked = state.seriesSeasonPick[id];
+    if (Number.isFinite(Number(picked))) return Number(picked);
+    const seasons = (series && series.seasons) || [];
+    const first = seasons.find((s) => s.n > 0);
+    return first ? first.n : 1;
+  }
+
+  function seasonCacheKey(series, seasonN) {
+    return `${seriesId(series)}:s${seasonN}`;
+  }
+
+  function cachedSeasonEpisodes(series, seasonN) {
+    const key = seasonCacheKey(series, seasonN);
+    if (!seriesSeasonCache.has(key)) return null;
+    return seriesSeasonCache.get(key);
+  }
+
+  function seasonEpisodesRenderState(series, seasonN) {
+    const key = seasonCacheKey(series, seasonN);
+    const meta = seriesSeasonMeta.get(key);
+    if (meta === "fail") return { kind: "fail" };
+    if (seriesDetailInflight.has(key) || meta === "loading") return { kind: "loading" };
+    if (seriesSeasonCache.has(key)) {
+      const eps = seriesSeasonCache.get(key) || [];
+      return { kind: eps.length ? "ok" : "empty", eps };
+    }
+    return { kind: "loading" };
+  }
+
+  function clearSeriesSeasonLoadState(series, seasonN) {
+    const key = seasonCacheKey(series, seasonN);
+    seriesSeasonMeta.delete(key);
+    seriesSeasonCache.delete(key);
+    seriesDetailInflight.delete(key);
+  }
+
+  function episodeDurationLabel(ep, series) {
+    const run = Number(ep && (ep.runtime || ep.min)) || 0;
+    if (run > 0) return `${run} min`;
+    const fallback = Number(series && series.min) || 0;
+    if (fallback > 0) return `${fallback} min`;
+    return "";
+  }
+
+  function requestSeriesSeason(series, seasonN, opts) {
+    const force = !!(opts && opts.force);
+    const tmdb = Number(series && series.tmdb);
+    if (!Number.isFinite(tmdb) || tmdb <= 0) return Promise.resolve(null);
+    const cacheKey = seasonCacheKey(series, seasonN);
+    if (!force && seriesSeasonMeta.get(cacheKey) === "fail") return Promise.resolve(null);
+    if (!force && seriesSeasonCache.has(cacheKey)) return Promise.resolve(seriesSeasonCache.get(cacheKey));
+    if (seriesDetailInflight.has(cacheKey)) return seriesDetailInflight.get(cacheKey);
+    seriesSeasonMeta.set(cacheKey, "loading");
+    const promise = proxyFetch(`/tv/${tmdb}/season/${seasonN}`, {}).then((data) => {
+      const eps = (data.episodes || []).map((ep) => ({
+        n: Number(ep.episode_number) || 0,
+        title: ep.name || "",
+        min: Number(ep.runtime) || 0,
+      })).filter((ep) => ep.n > 0);
+      seriesSeasonCache.set(cacheKey, eps);
+      seriesSeasonMeta.set(cacheKey, eps.length ? "ok" : "empty");
+      return eps;
+    }).catch(() => {
+      seriesSeasonMeta.set(cacheKey, "fail");
+      return null;
+    }).finally(() => {
+      seriesDetailInflight.delete(cacheKey);
+    });
+    seriesDetailInflight.set(cacheKey, promise);
+    return promise;
+  }
+
+  function applySeriesDetailSnap(snap, hid) {
+    if (!snap || !hid) return null;
+    if (isOnSeriesWatchlist(snap)) {
+      upsertSeriesWatchlistRow(snap);
+      return findSeries(hid) || snap;
+    }
+    return snap;
+  }
+
+  function requestSeriesDetail(series) {
+    const tmdb = Number(series && series.tmdb);
+    const hid = seriesId(series);
+    if (!Number.isFinite(tmdb) || tmdb <= 0 || !hid) return Promise.resolve(null);
+    const inflightKey = `detail:${hid}`;
+    if (seriesDetailInflight.has(inflightKey)) return seriesDetailInflight.get(inflightKey);
+    const existing = findSeries(hid);
+    if (existing && seriesSearchRowComplete(existing)) {
+      return Promise.resolve(existing);
+    }
+    const promise = proxyFetch(`/tv/${tmdb}`, {}).then((data) => {
+      const snap = seriesSnapshotFromTmdbDetail(data);
+      if (!snap) return null;
+      return applySeriesDetailSnap(snap, hid);
+    }).catch(() => null).finally(() => {
+      seriesDetailInflight.delete(inflightKey);
+    });
+    seriesDetailInflight.set(inflightKey, promise);
+    return promise;
+  }
+
+  function enrichSeriesSearchRow(series, token) {
+    const hid = seriesId(series);
+    if (!hid || token !== seriesSearchEnrichToken) return Promise.resolve(null);
+    if (seriesSearchDetailTried.has(hid)) return Promise.resolve(null);
+    const fromHits = (state.searchHits || []).find((row) => seriesId(row) === hid) || series;
+    if (seriesSearchRowComplete(fromHits)) {
+      markSeriesSearchDetailDone(hid, fromHits);
+      return Promise.resolve(fromHits);
+    }
+    const fromList = findSeries(hid);
+    if (fromList && seriesSearchRowComplete(fromList)) {
+      markSeriesSearchDetailDone(hid, fromList);
+      return Promise.resolve(fromList);
+    }
+    const inflightKey = `search:${hid}`;
+    if (seriesDetailInflight.has(inflightKey)) return seriesDetailInflight.get(inflightKey);
+    seriesSearchDetailTried.add(hid);
+    const promise = proxyFetch(`/tv/${Number(series.tmdb)}`, {}).then((data) => {
+      if (token !== seriesSearchEnrichToken) return null;
+      const snap = seriesSnapshotFromTmdbDetail(data);
+      if (!snap) return null;
+      const merged = mergeSeriesSnapshot(fromList, mergeSeriesSnapshot(fromHits, snap));
+      markSeriesSearchDetailDone(hid, merged);
+      applySeriesDetailSnap(snap, hid);
+      return merged;
+    }).catch(() => {
+      markSeriesSearchDetailDone(hid, mergeSeriesSnapshot(fromList, fromHits));
+      return null;
+    }).finally(() => {
+      seriesDetailInflight.delete(inflightKey);
+    });
+    seriesDetailInflight.set(inflightKey, promise);
+    return promise;
+  }
+
+  function runSeriesSearchEnrichQueue(token) {
+    const activeToken = token != null ? token : seriesSearchEnrichToken;
+    while (seriesSearchEnrichActive < SEARCH_ENRICH_CONCURRENCY && seriesSearchEnrichQueue.length) {
+      const series = seriesSearchEnrichQueue.shift();
+      if (!series || activeToken !== seriesSearchEnrichToken) continue;
+      const hid = seriesId(series);
+      if (!hid || seriesSearchDetailTried.has(hid)) continue;
+      if (seriesSearchRowComplete(series)) {
+        markSeriesSearchDetailDone(hid, series);
+        continue;
+      }
+      seriesSearchEnrichActive += 1;
+      enrichSeriesSearchRow(series, activeToken).then((snap) => {
+        if (snap) patchSeriesSearchRowInDom(hid);
+      }).finally(() => {
+        seriesSearchEnrichActive -= 1;
+        if (activeToken === seriesSearchEnrichToken) runSeriesSearchEnrichQueue(activeToken);
+      });
+    }
+  }
+
+  function enqueueSeriesSearchEnrich(seriesList, token) {
+    const activeToken = token != null ? token : seriesSearchEnrichToken;
+    (seriesList || []).forEach((row) => {
+      const hid = seriesId(row);
+      if (!hid || seriesSearchDetailTried.has(hid)) return;
+      if (seriesSearchRowComplete(row)) {
+        markSeriesSearchDetailDone(hid, row);
+        return;
+      }
+      if (!seriesSearchEnrichQueue.some((item) => seriesId(item) === hid)) {
+        seriesSearchEnrichQueue.push(row);
+      }
+    });
+    runSeriesSearchEnrichQueue(activeToken);
+  }
+
   function removeVideoFromHistory(id) {
     const hid = String(id);
     const before = videoHistory();
@@ -4158,6 +4571,7 @@
     const seq = ++listCastSeq;
     const pending = (films || []).filter((film) => {
       const id = filmId(film);
+      if (isSeriesEntityId(id)) return false;
       if (!id || castFetchTried.has(id)) return false;
       if (isListFilmPlaceholder(film)) return false;
       if (filmCastNames(film).length) {
@@ -4420,7 +4834,9 @@
 
   function resetListsModeUiState() {
     state.expandedFilmId = null;
+    state.expandedSeriesId = null;
     state.expandedVideoId = null;
+    state.seriesSeasonPick = {};
     state.inlineVideoPlayerId = null;
     destroyInlineVideoPlayer();
     state.seenRateFor = "";
@@ -7755,9 +8171,126 @@
     `;
   }
 
+  function seriesEpisodePlayButtonHtml() {
+    return `<button type="button" class="sx-ep-play" data-act="series-episode-play" aria-label="Anschauen"><span class="sx-ep-play-ico" aria-hidden="true">${enamelPlayIcon()}</span></button>`;
+  }
+
+  function renderSeriesEpisodeRows(series, seasonN, episodesOrState) {
+    let eps = [];
+    if (episodesOrState && episodesOrState.kind) {
+      if (episodesOrState.kind === "loading") {
+        return `<p class="hint sx-ep-hint">Folgen werden geladen…</p>`;
+      }
+      if (episodesOrState.kind === "fail") {
+        return `<p class="hint sx-ep-hint">Folgen gerade nicht erreichbar.</p>`;
+      }
+      if (episodesOrState.kind === "empty") {
+        return `<p class="hint sx-ep-hint">Keine Folgen.</p>`;
+      }
+      eps = episodesOrState.eps || [];
+    } else {
+      const st = seasonEpisodesRenderState(series, seasonN);
+      return renderSeriesEpisodeRows(series, seasonN, st);
+    }
+    if (!eps.length) {
+      return `<p class="hint sx-ep-hint">Keine Folgen.</p>`;
+    }
+    return eps.map((ep, idx) => {
+      const dur = episodeDurationLabel(ep, series);
+      const title = ep.title || "";
+      return `
+        <div class="sx-ep-row${idx ? "" : ""}">
+          <span class="sx-ep-no">F${ep.n}</span>
+          <span class="sx-ep-title">${escapeHtml(title)}</span>
+          ${dur ? `<span class="sx-ep-dur">${escapeHtml(dur)}</span>` : "<span class=\"sx-ep-dur\"></span>"}
+          ${seriesEpisodePlayButtonHtml()}
+        </div>
+      `;
+    }).join("");
+  }
+
+  function renderSeriesSeasonChips(series, activeSeason) {
+    const seasons = (series && series.seasons) || [];
+    if (!seasons.length) return "";
+    const many = seasons.length > 5;
+    const wrapClass = many ? "sx-seasons sx-seasons--scroll" : "sx-seasons sx-seasons--spread";
+    return `<div class="${wrapClass}" role="tablist" aria-label="Staffel wählen">${seasons.map((s) => {
+      const label = s.n === 0 ? "S0" : `S${s.n}`;
+      const active = Number(s.n) === Number(activeSeason);
+      return `<button type="button" class="sx-season-chip${active ? " is-active" : ""}" data-act="series-season-pick" data-id="${escapeHtml(seriesId(series))}" data-season="${s.n}" aria-pressed="${active ? "true" : "false"}">${label}</button>`;
+    }).join("")}</div>`;
+  }
+
+  function renderSeriesRow(series) {
+    series = seriesRowWithPoster(series) || series;
+    const id = seriesId(series);
+    const open = state.expandedSeriesId === id;
+    const episodes = episodeCountLabel(Number(series.episodes) || 0);
+    const seasons = seasonCountLabel(seasonCountForSeries(series));
+    const epPill = episodes ? `<span class="duration-pill">${escapeHtml(episodes)}</span>` : "";
+    const selSeason = selectedSeriesSeason(series);
+    const epState = open ? seasonEpisodesRenderState(series, selSeason) : null;
+    const expand = open ? `
+      <div class="film-row-expand series-expand"${open ? "" : " hidden"}>
+        ${renderSeriesSeasonChips(series, selSeason)}
+        <div class="sx-ep-list" data-role="series-ep-list" data-id="${escapeHtml(id)}">${renderSeriesEpisodeRows(series, selSeason, epState)}</div>
+      </div>
+    ` : "";
+    return `
+      <article class="film-row series-row is-expandable${open ? " is-open" : ""}" data-id="${escapeHtml(id)}" data-series="1">
+        <div class="film-row-head" data-act="series-expand" data-id="${escapeHtml(id)}" aria-expanded="${open ? "true" : "false"}">
+          ${posterTile(series, { lazy: true, size: POSTER_SIZE_THUMB })}
+          <div class="film-row-body">
+            <div class="film-row-titleline">
+              <h3 class="film-row-title">${escapeHtml(series.title)}</h3>
+              ${epPill}
+            </div>
+            ${seasons ? `<p class="film-row-cast">${escapeHtml(seasons)}</p>` : ""}
+          </div>
+          <button type="button" class="film-row-chevron" data-act="series-expand" data-id="${escapeHtml(id)}" aria-expanded="${open ? "true" : "false"}" aria-label="${open ? "Zuklappen" : "Aufklappen"}">${open ? ICONS.chevron : ICONS.chevronRight}</button>
+        </div>
+        ${expand}
+      </article>
+    `;
+  }
+
+  function renderSeriesWatchRows() {
+    return sortSeriesWatchlistRows(seriesWatchlist()).map((row) => renderSeriesRow(row)).join("");
+  }
+
+  function renderSeriesEmptyTab(hint) {
+    return `
+      <div class="list-toolbar"></div>
+      <section class="film-list series-mode" data-role="film-list"><p class="hint">${escapeHtml(hint)}</p></section>
+    `;
+  }
+
+  function renderSeriesWatchTab() {
+    const rows = renderSeriesWatchRows();
+    const empty = seriesWatchlist().length < 1;
+    const chips = `
+        <button type="button" class="watch-add-chip" data-act="watch-search-open">
+          <span class="watch-add-plus">${ICONS.plus}</span>
+          Hinzufügen
+        </button>
+        ${renderListSearchChip()}
+        <button type="button" class="watch-add-chip watch-zufall-chip" disabled title="Für Serien nicht verfügbar" aria-disabled="true">
+          <span class="watch-zufall-stack" data-role="zufall-chip-icon">${zufallChipTiles()}</span>
+          Zufall
+        </button>
+    `;
+    return `
+      <div class="list-toolbar">
+        ${renderListChipRow("listWatch", chips)}
+      </div>
+      <section class="film-list series-mode" data-role="film-list">${rows || `<p class="hint">Noch nichts auf der Watchlist.</p>`}</section>
+    `;
+  }
+
   function renderLists() {
     const isVideos = state.listsMode === "videos";
-    const badge = isVideos ? 0 : unratedCount();
+    const isSerien = state.listsMode === "serien";
+    const badge = (isVideos || isSerien) ? 0 : unratedCount();
     const tabs = [
       ["watch", "Watchlist"],
       ["queue", "Demnächst"],
@@ -7771,7 +8304,13 @@
     `).join("");
 
     let bodyHtml = "";
-    if (isVideos) {
+    if (isSerien) {
+      if (state.listTab === "watch") bodyHtml = renderSeriesWatchTab();
+      else if (state.listTab === "queue") bodyHtml = renderSeriesEmptyTab("Noch nichts unter Demnächst.");
+      else if (state.listTab === "rated") bodyHtml = renderSeriesEmptyTab("Keine Serien mit dieser Bewertung.");
+      else if (state.listTab === "tags") bodyHtml = renderSeriesEmptyTab("Noch keine eigenen Tags");
+      else if (state.listTab === "seen") bodyHtml = renderSeriesEmptyTab("Noch nichts unter Angesehen.");
+    } else if (isVideos) {
       if (state.listTab === "watch") bodyHtml = renderVideoWatchTab();
       else if (state.listTab === "queue") bodyHtml = renderVideoQueueTab();
       else if (state.listTab === "rated") bodyHtml = renderVideoRatedTab();
@@ -7831,10 +8370,23 @@
   }
 
   function searchStatusText() {
+    if (state.listsMode === "serien") return seriesSearchStatusText();
     if (state.searchStatus === "empty") return "Kein Treffer";
     if (state.searchStatus === "offline") return "Kein Treffer im lokalen Katalog. Online-Suche nicht verfügbar.";
     if (state.searchStatus === "loading") return "Suche…";
     return "";
+  }
+
+  function seriesSearchStatusText() {
+    if (state.searchStatus === "empty") return "Kein Treffer";
+    if (state.searchStatus === "unavailable") return "Serien-Suche gerade nicht erreichbar.";
+    if (state.searchStatus === "offline") return "Serien-Suche gerade nicht erreichbar.";
+    if (state.searchStatus === "loading") return "Suche…";
+    return "";
+  }
+
+  function isSerienListsMode() {
+    return state.listsMode === "serien";
   }
 
   function foldSearch(value) {
@@ -8000,6 +8552,9 @@
 
   function watchSheetHiddenIds() {
     if (state.watchSheetBaselineIds) return state.watchSheetBaselineIds;
+    if (isSerienListsMode()) {
+      return new Set(seriesWatchlist().map((row) => seriesId(row)));
+    }
     return new Set(watchlist().map((row) => String(row.id)));
   }
 
@@ -8009,7 +8564,11 @@
   }
 
   function captureWatchSheetBaseline() {
-    state.watchSheetBaselineIds = new Set(watchlist().map((row) => String(row.id)));
+    if (isSerienListsMode()) {
+      state.watchSheetBaselineIds = new Set(seriesWatchlist().map((row) => seriesId(row)));
+    } else {
+      state.watchSheetBaselineIds = new Set(watchlist().map((row) => String(row.id)));
+    }
   }
 
   function clearWatchSheetBaseline() {
@@ -8117,6 +8676,7 @@
   function watchSheetAllFilms() {
     if (state.watchSheet === "search") {
       if (!state.watchSearch.trim()) return [];
+      if (isSerienListsMode()) return state.searchHits || [];
       return state.searchHits || [];
     }
     return withoutWatchlisted(watchCategoryFilms(state.watchCat || "blockbuster"));
@@ -8223,6 +8783,10 @@
 
   function watchSheetEmptyText() {
     if (state.watchSheet === "search") {
+      if (isSerienListsMode()) {
+        if (!state.watchSearch.trim()) return "Serie suchen…";
+        return seriesSearchStatusText() || "Kein Treffer";
+      }
       if (!state.watchSearch.trim()) return "Titel eingeben, um im Katalog zu suchen.";
       return searchStatusText() || "Kein Treffer";
     }
@@ -8317,8 +8881,35 @@
     return row;
   }
 
+  function renderSeriesSearchResultRow(series) {
+    series = seriesRowWithPoster(series) || series;
+    const id = escapeHtml(seriesId(series));
+    const on = isOnSeriesWatchlist(series);
+    const seasons = seasonCountLabel(seasonCountForSeries(series));
+    const episodes = episodeCountLabel(Number(series.episodes) || 0);
+    const epPill = episodes ? `<span class="duration-pill">${escapeHtml(episodes)}</span>` : "";
+    return `
+      <article class="film-row series-row" data-id="${id}">
+        <div class="film-row-head">
+          ${posterTile(series, { lazy: true, size: POSTER_SIZE_THUMB })}
+          <div class="film-row-body">
+            <div class="film-row-titleline">
+              <h3 class="film-row-title">${escapeHtml(series.title)}</h3>
+              ${epPill}
+            </div>
+            ${seasons ? `<p class="film-row-cast">${escapeHtml(seasons)}</p>` : ""}
+          </div>
+          <button type="button" class="watch-toggle${on ? " is-on" : ""}" data-act="series-watch-toggle" data-id="${id}" aria-pressed="${on ? "true" : "false"}" aria-label="${on ? "Von Watchlist entfernen" : "Zur Watchlist hinzufügen"}">${on ? ICONS.check : ICONS.plus}</button>
+        </div>
+      </article>
+    `;
+  }
+
   function renderWatchSheetRows(films) {
     if (!films.length) return `<p class="hint">${escapeHtml(watchSheetEmptyText())}</p>`;
+    if (state.watchSheet === "search" && isSerienListsMode()) {
+      return films.map((row) => renderSeriesSearchResultRow(row)).join("");
+    }
     return films.map((film) => renderSearchResultRow(film)).join("");
   }
 
@@ -8332,15 +8923,29 @@
     list.innerHTML = renderWatchSheetRows(films) + renderWatchMore(watchSheetHasMore());
     list.scrollTop = scrollTop;
     observeListPostersSoon(list);
-    enrichListCast(films);
+    if (!isSerienListsMode()) enrichListCast(films);
     bindWatchMoreSentinel();
-    if (state.watchSheet === "search" && state.searchStatus !== "loading") scheduleSettledSearchEnrich();
+    if (state.watchSheet === "search" && state.searchStatus !== "loading" && !isSerienListsMode()) {
+      scheduleSettledSearchEnrich();
+    }
   }
 
   function paintWatchToggles() {
     const listed = new Set(watchlist().map((row) => String(row.id)));
     document.querySelectorAll("[data-act=watch-toggle]").forEach((btn) => {
       const on = listed.has(filmId(btn.dataset.id));
+      btn.classList.toggle("is-on", on);
+      btn.setAttribute("aria-pressed", on ? "true" : "false");
+      btn.setAttribute("aria-label", on ? "Von Watchlist entfernen" : "Zur Watchlist hinzufügen");
+      btn.innerHTML = on ? ICONS.check : ICONS.plus;
+    });
+    paintSeriesWatchToggles();
+  }
+
+  function paintSeriesWatchToggles() {
+    const listed = new Set(seriesWatchlist().map((row) => seriesId(row)));
+    document.querySelectorAll("[data-act=series-watch-toggle]").forEach((btn) => {
+      const on = listed.has(String(btn.dataset.id || ""));
       btn.classList.toggle("is-on", on);
       btn.setAttribute("aria-pressed", on ? "true" : "false");
       btn.setAttribute("aria-label", on ? "Von Watchlist entfernen" : "Zur Watchlist hinzufügen");
@@ -8362,6 +8967,20 @@
     if (state.screen !== "lists" || (state.listTab !== "watch" && state.listTab !== "queue")) return;
     if (state.listsMode === "videos") {
       render();
+      return;
+    }
+    if (state.listsMode === "serien") {
+      if (state.listTab !== "watch") return;
+      const list = app.querySelector("[data-role=film-list]");
+      if (!list) return;
+      const scrollTop = list.scrollTop;
+      const rows = renderSeriesWatchRows();
+      list.innerHTML = rows || `<p class="hint">Noch nichts auf der Watchlist.</p>`;
+      observeListPostersSoon(list);
+      if (scrollTop) list.scrollTop = scrollTop;
+      updateFooter();
+      scheduleFooterSync();
+      bindFilmListScroll();
       return;
     }
     const list = app.querySelector("[data-role=film-list]");
@@ -8755,17 +9374,20 @@
     if (state.watchSheet === "zufall") return renderZufallSheetHtml();
     const searching = state.watchSheet === "search";
     if (searching) {
+      const serienSearch = isSerienListsMode();
+      const sheetTitle = serienSearch ? "Serie suchen" : "Film suchen";
+      const placeholder = serienSearch ? "Serie suchen…" : "Film suchen";
       return `
         <div class="sheet-panel is-search has-sheet-bg" data-role="sheet-panel" role="dialog" aria-modal="true" aria-labelledby="watch-search-title">
           ${sheetLeavesBgHtml("b")}
           <div class="sheet-head" data-role="sheet-drag">
             <div class="sheet-handle" aria-hidden="true"></div>
-            <h2 class="sheet-title" id="watch-search-title">Film suchen</h2>
+            <h2 class="sheet-title" id="watch-search-title">${sheetTitle}</h2>
             <button type="button" class="sheet-close" data-act="watch-sheet-close" aria-label="Schließen">${ICONS.close}</button>
           </div>
           <div class="sheet-search-wrap">
             <span class="sheet-search-icon">${ICONS.search}</span>
-            <input data-act="watch-search" placeholder="Film suchen" value="${escapeHtml(state.watchSearch)}" autocomplete="off" enterkeyhint="search">
+            <input data-act="watch-search" placeholder="${escapeHtml(placeholder)}" value="${escapeHtml(state.watchSearch)}" autocomplete="off" enterkeyhint="search">
           </div>
           ${renderWatchSearchContextBanner()}
           <section class="film-list" data-role="watch-sheet-list">${renderWatchSheetListInner()}</section>
@@ -8939,10 +9561,14 @@
   function landOnWatchlist() {
     const already = state.screen === "lists" && state.listTab === "watch";
     closeWatchSheet();
-    if (already) return;
+    if (already) {
+      render();
+      return;
+    }
     state.screen = "lists";
     state.listTab = "watch";
     state.expandedFilmId = null;
+    state.expandedSeriesId = null;
     render();
   }
 
@@ -9426,6 +10052,10 @@
     resetWatchSheetPage();
     const q = String(query || "").trim();
     const seq = searchSeq;
+    if (isSerienListsMode()) {
+      scheduleSeriesTitleSearch(q, seq);
+      return;
+    }
     if (!q) {
       state.searchHits = [];
       state.searchStatus = "";
@@ -9466,6 +10096,48 @@
       if (seq !== searchSeq) return;
       runTitleSearch(q, seq);
     }, 200);
+  }
+
+  function scheduleSeriesTitleSearch(query, seq) {
+    beginSeriesSearchEnrichCycle();
+    if (!query) {
+      state.searchHits = [];
+      state.searchStatus = "";
+      paintWatchSheetList();
+      return;
+    }
+    state.searchStatus = "loading";
+    paintWatchSheetList();
+    searchTimer = window.setTimeout(() => {
+      if (seq !== searchSeq) return;
+      runSeriesTitleSearch(query, seq);
+    }, 200);
+  }
+
+  async function runSeriesTitleSearch(query, scheduledSeq) {
+    const seq = scheduledSeq || searchSeq;
+    if (seq !== searchSeq) return;
+    if (!remoteSearchAvailable()) {
+      state.searchHits = [];
+      state.searchStatus = "unavailable";
+      paintWatchSheetList();
+      return;
+    }
+    try {
+      const data = await proxyFetch("/search/tv", { query });
+      if (seq !== searchSeq) return;
+      const remote = (data.results || []).map(fromTmdbTv).filter((row) => row && row.title);
+      state.searchHits = remote;
+      state.searchStatus = remote.length ? "ok" : "empty";
+      paintWatchSheetList();
+      const token = seriesSearchEnrichToken;
+      enqueueSeriesSearchEnrich((state.searchHits || []).slice(0, SEARCH_ENRICH_FIRST), token);
+    } catch (err) {
+      if (seq !== searchSeq) return;
+      state.searchHits = [];
+      state.searchStatus = err && err.status === 404 ? "unavailable" : "offline";
+      paintWatchSheetList();
+    }
   }
 
   async function runTitleSearch(query, scheduledSeq) {
@@ -11977,7 +12649,7 @@
       bindFilmListScroll();
       window.requestAnimationFrame(() => bindFilmListScroll());
       observeListPostersSoon(app);
-      if (state.listTab === "watch" && state.listsMode !== "videos") {
+      if (state.listTab === "watch" && state.listsMode === "filme") {
         window.requestAnimationFrame(() => maybeWatchlistSwipeHint());
       }
       const shown = app.querySelectorAll(".film-row");
@@ -12373,6 +13045,61 @@
     });
   }
 
+  function toggleSeriesWatch(series) {
+    if (!series) return;
+    const hid = seriesId(series);
+    if (isOnSeriesWatchlist(series)) {
+      removeSeriesFromWatchlist(hid);
+      showSnack("Von Watchlist entfernt", "danger");
+    } else {
+      const snap = mergeSeriesSnapshot(findSeries(hid), series);
+      upsertSeriesWatchlistRow(snap);
+      requestSeriesDetail(snap);
+      showSnack("Zur Watchlist hinzugefügt");
+    }
+    paintSeriesWatchToggles();
+    if (state.screen === "lists" && state.listsMode === "serien" && state.listTab === "watch") {
+      refreshWatchList();
+    }
+  }
+
+  function toggleSeriesExpand(id) {
+    const hid = seriesId(id) || String(id || "");
+    if (!hid) return;
+    if (state.expandedSeriesId === hid) {
+      state.expandedSeriesId = null;
+      render();
+      return;
+    }
+    state.expandedSeriesId = hid;
+    const series = findSeries(hid);
+    if (!series) {
+      render();
+      return;
+    }
+    const season = selectedSeriesSeason(series);
+    state.seriesSeasonPick[hid] = season;
+    render();
+    requestSeriesDetail(series).then((stored) => {
+      const row = stored || findSeries(hid) || series;
+      requestSeriesSeason(row, season).then(() => {
+        if (state.expandedSeriesId !== hid) return;
+        const list = app.querySelector(`[data-role=series-ep-list][data-id="${CSS.escape(hid)}"]`);
+        if (list) {
+          list.innerHTML = renderSeriesEpisodeRows(row, season, seasonEpisodesRenderState(row, season));
+        }
+        const expand = app.querySelector(`.film-row[data-id="${CSS.escape(hid)}"] .series-expand`);
+        if (expand && row.seasons && row.seasons.length) {
+          const oldSeasons = expand.querySelector(".sx-seasons");
+          const tmp = document.createElement("div");
+          tmp.innerHTML = renderSeriesSeasonChips(row, season);
+          const nextSeasons = tmp.firstElementChild;
+          if (oldSeasons && nextSeasons) oldSeasons.replaceWith(nextSeasons);
+        }
+      });
+    });
+  }
+
   function toggleWatchFilm(film) {
     if (!film) return;
     rememberFilm(film);
@@ -12568,6 +13295,44 @@
     }
     if (act === "watch-toggle") {
       toggleWatchFilm(findFilm(t.dataset.id));
+      return true;
+    }
+    if (act === "series-watch-toggle") {
+      toggleSeriesWatch(findSeriesForSearch(t.dataset.id));
+      return true;
+    }
+    if (act === "series-expand") {
+      toggleSeriesExpand(t.dataset.id);
+      return true;
+    }
+    if (act === "series-season-pick") {
+      const hid = seriesId(t.dataset.id) || String(t.dataset.id || "");
+      const seasonN = Number(t.dataset.season);
+      if (!hid || !Number.isFinite(seasonN)) return true;
+      state.seriesSeasonPick[hid] = seasonN;
+      const series = findSeries(hid);
+      if (!series) return true;
+      const cacheKey = seasonCacheKey(series, seasonN);
+      const retry = seriesSeasonMeta.get(cacheKey) === "fail";
+      if (retry) clearSeriesSeasonLoadState(series, seasonN);
+      const host = t.closest(".series-row");
+      if (host) {
+        host.querySelectorAll(".sx-season-chip").forEach((chip) => {
+          const on = Number(chip.dataset.season) === seasonN;
+          chip.classList.toggle("is-active", on);
+          chip.setAttribute("aria-pressed", on ? "true" : "false");
+        });
+        const list = host.querySelector("[data-role=series-ep-list]");
+        if (list) list.innerHTML = renderSeriesEpisodeRows(series, seasonN, seasonEpisodesRenderState(series, seasonN));
+      }
+      requestSeriesSeason(series, seasonN, { force: retry }).then(() => {
+        if (state.seriesSeasonPick[hid] !== seasonN) return;
+        const list = app.querySelector(`[data-role=series-ep-list][data-id="${CSS.escape(hid)}"]`);
+        if (list) list.innerHTML = renderSeriesEpisodeRows(series, seasonN, seasonEpisodesRenderState(series, seasonN));
+      });
+      return true;
+    }
+    if (act === "series-episode-play") {
       return true;
     }
     if (act === "similar-toggle") {
@@ -13273,6 +14038,7 @@
       dismissWatchSwipeHint();
       state.listTab = t.dataset.id;
       state.expandedFilmId = null;
+      state.expandedSeriesId = null;
       state.expandedVideoId = null;
       state.inlineVideoPlayerId = null;
       destroyInlineVideoPlayer();
@@ -14442,6 +15208,20 @@
       },
       setZufallFiltersForTest(bag) {
         state.zufallFilters = cloneFilterBag(bag);
+      },
+      seriesWatchlist,
+      saveSeriesWatchlist,
+      seriesId,
+      toggleSeriesWatch,
+      runSeriesTitleSearch,
+      findSeries,
+      beginSeriesSearchEnrichCycle,
+      enqueueSeriesSearchEnrich,
+      seriesSearchDetailTriedSize() {
+        return seriesSearchDetailTried.size;
+      },
+      getSeriesSearchEnrichToken() {
+        return seriesSearchEnrichToken;
       },
     };
   }

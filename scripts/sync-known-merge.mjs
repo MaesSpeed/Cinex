@@ -143,7 +143,7 @@ function rowListTs(row) {
   return tsOf(row && row.updatedAt) || tsOf(row && row.at) || 0;
 }
 
-const LIST_ORDER_BY_AT_KEYS = new Set(["watchlist", "queue", "videoWatchlist", "videoQueue"]);
+const LIST_ORDER_BY_AT_KEYS = new Set(["watchlist", "queue", "videoWatchlist", "videoQueue", "seriesWatchlist"]);
 
 export function sortListRowsByAt(rows) {
   const arr = Array.isArray(rows) ? rows : [];
@@ -188,13 +188,14 @@ const SYNC_LIST_TOMBSTONE_KIND = {
   videoWatchlist: "videoWatchlist",
   videoQueue: "videoQueue",
   videoHistory: "videoHistory",
+  seriesWatchlist: "seriesWatchlist",
 };
 
 export function mergeProfileBags(localBag, remoteBag) {
   const a = localBag || {};
   const b = remoteBag || {};
   const out = {};
-  const listKeys = ["watchlist", "queue", "history", "tags", "videoWatchlist", "videoQueue", "videoHistory"];
+  const listKeys = ["watchlist", "queue", "history", "tags", "videoWatchlist", "videoQueue", "videoHistory", "seriesWatchlist"];
   listKeys.forEach((k) => {
     out[k] = mergeArrayById(a[k], b[k], k === "tags" ? "tags" : "list");
   });
@@ -212,6 +213,15 @@ export function mergeProfileBags(localBag, remoteBag) {
     Array.isArray(b.tagCovers) ? b.tagCovers : [],
     "tags",
   );
+  const reserved = new Set(listKeys.concat(["_tombstones", "known", "ratings", "tagCovers", "zufallFilters"]));
+  const extraKeys = new Set([...Object.keys(a), ...Object.keys(b)]);
+  extraKeys.forEach((k) => {
+    if (reserved.has(k)) return;
+    out[k] = mergeArrayById(a[k], b[k], "list");
+    const kind = SYNC_LIST_TOMBSTONE_KIND[k] || k;
+    out[k] = applyListTombstones(out[k], kind, tombLookup);
+    if (LIST_ORDER_BY_AT_KEYS.has(k)) out[k] = sortListRowsByAt(out[k]);
+  });
   return out;
 }
 

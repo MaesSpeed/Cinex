@@ -1,11 +1,13 @@
 /**
  * Server-side TMDB search proxy. The browser never receives TMDB_API_KEY.
- * Allowlist: GET /search/movie, GET /search/person, GET /movie/:id,
- * GET /person/:id/movie_credits
+ * Allowlist: GET /search/movie, GET /search/tv, GET /search/person, GET /movie/:id,
+ * GET /tv/:id, GET /tv/:id/season/:n, GET /person/:id/movie_credits
  */
 const TMDB_API = "https://api.themoviedb.org/3";
-const SEARCH_PATHS = new Set(["/search/movie", "/search/person"]);
+const SEARCH_PATHS = new Set(["/search/movie", "/search/tv", "/search/person"]);
 const MOVIE_PATH = /^\/movie\/(\d+)$/;
+const TV_PATH = /^\/tv\/(\d+)$/;
+const TV_SEASON_PATH = /^\/tv\/(\d+)\/season\/(\d{1,2})$/;
 const PERSON_CREDITS_PATH = /^\/person\/(\d+)\/movie_credits$/;
 const RATE_WINDOW_MS = 10_000;
 const RATE_MAX = 30;
@@ -136,9 +138,11 @@ export async function handleSearchProxy(request, env, fetchImpl) {
   }
 
   const movie = MOVIE_PATH.test(path);
+  const tv = TV_PATH.test(path);
+  const tvSeason = TV_SEASON_PATH.test(path);
   const search = SEARCH_PATHS.has(path);
   const personCredits = PERSON_CREDITS_PATH.test(path);
-  if (!movie && !search && !personCredits) {
+  if (!movie && !tv && !tvSeason && !search && !personCredits) {
     return json({ error: "not_found" }, 404, origin);
   }
 
