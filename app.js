@@ -3041,6 +3041,82 @@
     return b;
   }
 
+  const SERIES_REMOVED_VIEWS_MAX = 20;
+
+  function normalizeSeriesRemovedViews(row) {
+    if (!row || !Array.isArray(row.removedViews)) return [];
+    return row.removedViews
+      .map((entry) => {
+        const at = Number(entry && entry.at);
+        const t = Number(entry && entry.t);
+        if (!Number.isFinite(at) || at <= 0 || !Number.isFinite(t) || t <= 0) return null;
+        return { at, t };
+      })
+      .filter(Boolean);
+  }
+
+  function trimSeriesRemovedViews(list) {
+    return list
+      .slice()
+      .sort((a, b) => b.t - a.t)
+      .slice(0, SERIES_REMOVED_VIEWS_MAX);
+  }
+
+  function mergeSeriesRemovedViews(localRow, remoteRow) {
+    const map = new Map();
+    normalizeSeriesRemovedViews(localRow).concat(normalizeSeriesRemovedViews(remoteRow)).forEach((entry) => {
+      const prev = map.get(entry.at);
+      if (!prev || entry.t > prev.t) map.set(entry.at, entry);
+    });
+    return trimSeriesRemovedViews([...map.values()]);
+  }
+
+  function addSeriesRemovedView(row, at, t) {
+    if (!row || !Number.isFinite(at) || at <= 0) return row;
+    const mark = Number.isFinite(t) && t > 0 ? t : Date.now();
+    const list = normalizeSeriesRemovedViews(row);
+    const hit = list.find((entry) => entry.at === at);
+    if (hit) hit.t = Math.max(hit.t, mark);
+    else list.push({ at, t: mark });
+    return Object.assign({}, row, { removedViews: trimSeriesRemovedViews(list) });
+  }
+
+  function clearSeriesRemovedViewAt(row, at) {
+    if (!row) return row;
+    const list = normalizeSeriesRemovedViews(row).filter((entry) => entry.at !== at);
+    const next = Object.assign({}, row);
+    if (list.length) next.removedViews = list;
+    else delete next.removedViews;
+    return next;
+  }
+
+  function seriesRowStillHasViewAt(row, at) {
+    if (!row) return false;
+    return parseViewsList(row).some((v) => v.at === at);
+  }
+
+  function seriesRemovedViewStillActive(at, removalT, localRow, remoteRow) {
+    const revived = (row) => {
+      if (!seriesRowStillHasViewAt(row, at)) return false;
+      const rowT = tsOf(row.updatedAt) || tsOf(row.at) || 0;
+      if (rowT <= removalT) return false;
+      const rem = normalizeSeriesRemovedViews(row).find((entry) => entry.at === at);
+      if (!rem) return true;
+      return rem.t < removalT;
+    };
+    return revived(localRow) || revived(remoteRow);
+  }
+
+  function applySeriesRemovedViewsFilter(views, removedViews, localRow, remoteRow) {
+    const remMap = new Map(removedViews.map((entry) => [entry.at, entry.t]));
+    const kept = parseViewsList({ views }).filter((v) => {
+      const removalT = remMap.get(v.at);
+      if (removalT == null) return true;
+      return seriesRemovedViewStillActive(v.at, removalT, localRow, remoteRow);
+    });
+    return compactViewsList(kept.sort((a, b) => b.at - a.at));
+  }
+
   function mergeSeriesHistoryViews(localViews, remoteViews) {
     const detailed = parseViewsList({ views: localViews }).concat(parseViewsList({ views: remoteViews }));
     const byAt = new Map();
@@ -3058,9 +3134,11 @@
     if (!remoteRow) return localRow;
     const pick = newerWins(stampItem(localRow), stampItem(remoteRow));
     const other = pick === localRow ? remoteRow : localRow;
-    const views = mergeSeriesHistoryViews(pick.views, other.views);
+    const removedViews = mergeSeriesRemovedViews(localRow, remoteRow);
+    const rawViews = mergeSeriesHistoryViews(pick.views, other.views);
+    const views = applySeriesRemovedViewsFilter(rawViews, removedViews, localRow, remoteRow);
     const latestAt = views.length ? viewAtOf(views[0]) : Number(pick.at) || 0;
-    return Object.assign({}, pick, {
+    const out = Object.assign({}, pick, {
       views,
       at: latestAt || pick.at,
       seriesTitle: pick.seriesTitle || other.seriesTitle,
@@ -3071,6 +3149,9 @@
       s: pick.s != null ? pick.s : other.s,
       e: pick.e != null ? pick.e : other.e,
     });
+    if (removedViews.length) out.removedViews = removedViews;
+    else delete out.removedViews;
+    return out;
   }
 
   function mergeSeriesHistoryList(localArr, remoteArr) {
@@ -3539,6 +3620,18 @@
     const ids = new Set((Array.isArray(list) ? list : []).map((row) => row && row.id != null ? String(row.id) : "").filter(Boolean));
     ids.forEach((id) => clearProfileTombstone(kind, id));
     saveFn(stampSyncRows(list));
+  }
+
+  function restoreSeriesHistoryAfterUndo(list) {
+    const rows = (Array.isArray(list) ? list : []).map((row) => {
+      if (!row || typeof row !== "object") return row;
+      let next = row;
+      parseViewsList(row).forEach((v) => {
+        next = clearSeriesRemovedViewAt(next, v.at);
+      });
+      return next;
+    });
+    restoreListAfterUndo("seriesHistory", rows, saveSeriesHistory);
   }
 
   function scheduleDebouncedSync() {
@@ -4016,11 +4109,15 @@
     const detailed = parseViewsList(row);
     if (!detailed.length) return false;
     const f = newF != null && Number.isFinite(Number(newF)) ? Math.min(1, Math.max(0.01, Number(newF))) : detailed[0].f;
+    const oldLatestAt = detailed[0].at;
     detailed[0] = { at: newAt, f };
     detailed.sort((a, b) => b.at - a.at);
     const views = compactViewsList(detailed);
     const latestAt = detailed[0] ? detailed[0].at : newAt;
-    const updated = Object.assign({}, row, { at: latestAt, views });
+    let updated = Object.assign({}, row, { at: latestAt, views });
+    if (isSeries && Number.isFinite(oldLatestAt) && oldLatestAt > 0 && oldLatestAt !== newAt) {
+      updated = addSeriesRemovedView(updated, oldLatestAt, Date.now());
+    }
     const next = rows.slice();
     next[idx] = updated;
     save(next);
@@ -4208,7 +4305,7 @@
     if (idx >= 0) {
       const prev = rows[idx];
       const views = compactViewsList([{ at: when, f: 1 }, ...parseViewsList(prev)]);
-      entry = Object.assign({}, prev, {
+      entry = clearSeriesRemovedViewAt(Object.assign({}, prev, {
         id: epId,
         seriesId: seriesId(series),
         s: Number(seasonN),
@@ -4219,7 +4316,7 @@
         min: min || prev.min,
         at: when,
         views,
-      });
+      }), when);
       rows.splice(idx, 1);
     } else {
       entry = {
@@ -4255,7 +4352,10 @@
       next = before.filter((r) => String(r.id) !== hid);
       markProfileTombstone("seriesHistory", hid);
     } else {
-      const updated = Object.assign({}, row, { at: viewAtOf(restViews[0]), views: restViews });
+      let updated = Object.assign({}, row, { at: viewAtOf(restViews[0]), views: restViews });
+      if (Number.isFinite(removedAt) && removedAt > 0) {
+        updated = addSeriesRemovedView(updated, removedAt, Date.now());
+      }
       next = before.slice();
       next[idx] = updated;
     }
@@ -14535,7 +14635,7 @@
         const label = formatSeenShort(result.removedAt);
         showSnack(`Sichtung vom ${label} entfernt`, "success", {
           undo: () => {
-            restoreListAfterUndo("seriesHistory", result.before, saveSeriesHistory);
+            restoreSeriesHistoryAfterUndo(result.before);
             render();
           },
         });

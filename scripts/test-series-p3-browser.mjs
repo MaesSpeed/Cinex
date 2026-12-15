@@ -256,3 +256,111 @@ test("P3: play saves episode, seen card, undo, date %, rated, double-tap, reload
   await page.waitForTimeout(300);
   assert.equal(await page.locator('.film-row-title:has-text("Lädt")').count(), 0);
 });
+
+test("P3: series date edit survives mergeProfileBags (no phantom 2×)", async (t) => {
+  const { server, baseUrl } = await startStaticServer();
+  const mock = await startMockProxy();
+  t.after(() => {
+    server.close();
+    mock.server.close();
+  });
+  const browser = await chromium.launch({ headless: true });
+  const page = await browser.newPage({
+    viewport: { width: 375, height: 667 },
+    hasTouch: true,
+    isMobile: true,
+  });
+  t.after(async () => browser.close());
+
+  await loginTester(page, baseUrl, mock.proxyBase);
+  await switchToSerien(page);
+  await page.evaluate(() => {
+    const prefix = "wdq.p.u-test.tester.";
+    localStorage.setItem(prefix + "seriesWatchlist", JSON.stringify([{
+      id: "tv1396",
+      tmdb: 1396,
+      title: "Breaking Bad",
+      poster: "https://example.com/bb.jpg",
+      seasons: [{ n: 1, count: 7 }],
+      episodes: 7,
+      number_of_seasons: 1,
+      min: 58,
+      at: Date.now(),
+    }]));
+  });
+  await page.reload({ waitUntil: "load" });
+  await page.evaluate((proxy) => { window.SEARCH_PROXY = proxy; }, mock.proxyBase);
+  await switchToSerien(page);
+  await page.locator(".series-row[data-id='tv1396'] .film-row-chevron").click();
+  await page.waitForSelector(".sx-ep-row", { timeout: 10000 });
+  await page.locator('.sx-ep-play[data-episode="2"]').first().click();
+  await page.waitForSelector(".snackbar");
+
+  const cloudSnap = await page.evaluate(() => {
+    const row = window.__CINEX_TEST__.seriesHistory()[0];
+    const oldAt = row.views[0];
+    return {
+      id: row.id,
+      oldAt,
+      remote: {
+        seriesHistory: [{
+          id: row.id,
+          seriesId: "tv1396",
+          s: 1,
+          e: 3,
+          seriesTitle: "Breaking Bad",
+          at: oldAt,
+          views: [oldAt],
+          updatedAt: new Date(oldAt).toISOString(),
+        }],
+        _tombstones: [],
+      },
+    };
+  });
+
+  await page.locator('[data-act="list-tab"][data-id="seen"]').click();
+  await page.waitForSelector(".series-seen-card");
+  await page.locator(".seen-date-pill").first().click();
+  await page.waitForSelector(".seen-date-sheet");
+  await page.locator('[data-act="seen-date-pick"][data-offset="1"]').click();
+  await page.click('[data-act="seen-date-save"]');
+  await page.waitForTimeout(400);
+
+  const historieBefore = await page.evaluate(() => {
+    const rows = window.__CINEX_TEST__.seriesHistory();
+    return rows.reduce((n, row) => n + (row.views ? row.views.length : 0), 0);
+  });
+
+  await page.evaluate((remote) => {
+    const api = window.__CINEX_TEST__;
+    const prefix = "wdq.p.u-test.tester.";
+    const localBag = {
+      seriesHistory: api.seriesHistory(),
+      _tombstones: JSON.parse(localStorage.getItem(prefix + "_tombstones") || "[]"),
+    };
+    const merged = api.mergeProfileBags(localBag, remote);
+    localStorage.setItem(prefix + "seriesHistory", JSON.stringify(merged.seriesHistory));
+    localStorage.setItem(prefix + "_tombstones", JSON.stringify(merged._tombstones || []));
+  }, cloudSnap.remote);
+
+  const after = await page.evaluate(() => {
+    const row = window.__CINEX_TEST__.seriesHistory()[0];
+    return {
+      views: row.views,
+      removedViews: row.removedViews || [],
+      historieViewCount: window.__CINEX_TEST__.seriesHistory().reduce((n, r) => n + (r.views ? r.views.length : 0), 0),
+    };
+  });
+
+  assert.equal(after.views.length, 1);
+  assert.notEqual(after.views[0], cloudSnap.oldAt);
+  assert.equal(after.historieViewCount, historieBefore);
+  assert.equal(after.historieViewCount, 1);
+
+  await page.reload({ waitUntil: "load" });
+  await page.evaluate((proxy) => { window.SEARCH_PROXY = proxy; }, mock.proxyBase);
+  await switchToSerien(page);
+  await page.locator('[data-act="list-tab"][data-id="seen"]').click();
+  await page.waitForSelector(".series-seen-card");
+  assert.equal(await page.locator(".seen-views-badge").count(), 0);
+});
