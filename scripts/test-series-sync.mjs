@@ -88,3 +88,137 @@ test("seriesHistory: listed in mergeProfileBags list keys", () => {
   );
   assert.equal(merged.seriesHistory.length, 2);
 });
+
+function viewAt(v) {
+  return typeof v === "number" ? v : v.at;
+}
+
+test("seriesHistory: date edit + merge drops stale cloud views", () => {
+  const oldAt = 1_700_000_000_000;
+  const newAt = oldAt - 86400000;
+  const tEdit = oldAt + 60_000;
+  const local = [{
+    id: "tv1-s1e3",
+    at: newAt,
+    views: [newAt],
+    removedViews: [{ at: oldAt, t: tEdit }],
+    updatedAt: new Date(tEdit).toISOString(),
+  }];
+  const remote = [{
+    id: "tv1-s1e3",
+    at: oldAt,
+    views: [oldAt],
+    updatedAt: new Date(oldAt).toISOString(),
+  }];
+  const merged = mergeSeriesHistoryList(local, remote);
+  assert.equal(merged.length, 1);
+  assert.equal(merged[0].views.length, 1);
+  assert.equal(viewAt(merged[0].views[0]), newAt);
+});
+
+test("seriesHistory: repeated date edits keep single sighting after merge", () => {
+  const a = 1_700_000_000_000;
+  const b = a - 86400000;
+  const c = b - 86400000;
+  const t2 = a + 120_000;
+  const local = [{
+    id: "tv1-s1e1",
+    at: c,
+    views: [c],
+    removedViews: [{ at: a, t: a + 30_000 }, { at: b, t: t2 }],
+    updatedAt: new Date(t2).toISOString(),
+  }];
+  const remote = [{
+    id: "tv1-s1e1",
+    at: a,
+    views: [a, b],
+    updatedAt: new Date(a).toISOString(),
+  }];
+  const merged = mergeSeriesHistoryList(local, remote);
+  assert.equal(merged[0].views.length, 1);
+  assert.equal(viewAt(merged[0].views[0]), c);
+});
+
+test("seriesHistory: undo remove + merge keeps removal", () => {
+  const t1 = 1_000;
+  const t2 = 2_000;
+  const tRemove = 3_000;
+  const local = [{
+    id: "tv1-s1e1",
+    at: t2,
+    views: [t2],
+    removedViews: [{ at: t1, t: tRemove }],
+    updatedAt: new Date(tRemove).toISOString(),
+  }];
+  const remote = [{
+    id: "tv1-s1e1",
+    at: t1,
+    views: [t1, t2],
+    updatedAt: new Date(t2).toISOString(),
+  }];
+  const merged = mergeSeriesHistoryList(local, remote);
+  assert.equal(merged[0].views.length, 1);
+  assert.equal(viewAt(merged[0].views[0]), t2);
+});
+
+test("seriesHistory: two real views on two devices stay after merge", () => {
+  const t1 = 10_000;
+  const t2 = 20_000;
+  const merged = mergeSeriesHistoryList(
+    [{ id: "tv1-s1e1", at: t1, views: [t1], updatedAt: new Date(t1).toISOString() }],
+    [{ id: "tv1-s1e1", at: t2, views: [t2], updatedAt: new Date(t2).toISOString() }],
+  );
+  assert.equal(merged[0].views.length, 2);
+  assert.deepEqual(merged[0].views.map(viewAt).sort((x, y) => y - x), [t2, t1]);
+});
+
+test("seriesHistory: merge is symmetric and idempotent", () => {
+  const local = [{
+    id: "tv1-s1e9",
+    at: 5000,
+    views: [5000],
+    removedViews: [{ at: 9000, t: 10_000 }],
+    updatedAt: new Date(10_000).toISOString(),
+  }];
+  const remote = [{
+    id: "tv1-s1e9",
+    at: 9000,
+    views: [9000, 8000],
+    updatedAt: new Date(9000).toISOString(),
+  }];
+  const ab = mergeSeriesHistoryList(local, remote);
+  const ba = mergeSeriesHistoryList(remote, local);
+  assert.deepEqual(ab, ba);
+  const abAgain = mergeSeriesHistoryList(ab, remote);
+  assert.deepEqual(ab, abAgain);
+});
+
+test("seriesHistory: mergeProfileBags applies removedViews filter", () => {
+  const oldAt = 1_111;
+  const newAt = 2_222;
+  const tEdit = 9_999;
+  const merged = mergeProfileBags(
+    {
+      seriesHistory: [{
+        id: "tv9-s1e1",
+        at: newAt,
+        views: [newAt],
+        removedViews: [{ at: oldAt, t: tEdit }],
+        updatedAt: new Date(tEdit).toISOString(),
+      }],
+      _tombstones: [],
+    },
+    {
+      seriesHistory: [{
+        id: "tv9-s1e1",
+        at: oldAt,
+        views: [oldAt],
+        updatedAt: new Date(oldAt).toISOString(),
+      }],
+      _tombstones: [],
+    },
+  );
+  assert.equal(merged.seriesHistory.length, 1);
+  assert.equal(merged.seriesHistory[0].views.length, 1);
+  assert.equal(viewAt(merged.seriesHistory[0].views[0]), newAt);
+});
