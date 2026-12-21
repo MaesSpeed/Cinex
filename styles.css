@@ -2266,8 +2266,8 @@ body.on-lists.has-footer.footer-open #app {
   gap: 0;
   min-width: 0;
   max-width: 100%;
-  overflow-x: hidden;
-  padding: 0 6px;
+  overflow-x: clip;
+  padding: 0 4px;
   background: #fff;
   border-bottom: 1px solid var(--border);
   scrollbar-width: none;
@@ -2280,9 +2280,9 @@ body.on-lists.has-footer.footer-open #app {
 }
 
 .lists-screen .tab {
-  flex: 1 1 0;
-  min-width: 0;
-  padding: 11px 2px 9px;
+  flex: 1 1 auto;
+  min-width: min-content;
+  padding: 11px 1px 9px;
   border: 0;
   border-radius: 0;
   border-bottom: 3px solid transparent;
@@ -2291,12 +2291,28 @@ body.on-lists.has-footer.footer-open #app {
   color: #5b6b7a;
   font-size: clamp(10.5px, 3vw, 12.5px);
   font-weight: 650;
-  letter-spacing: -0.012em;
+  letter-spacing: -0.02em;
   line-height: 1.15;
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow: visible;
+  text-overflow: clip;
   text-align: center;
+}
+
+@media (max-width: 360px) {
+  .lists-screen .tabs {
+    padding: 0 2px;
+  }
+
+  .lists-screen .tab {
+    font-size: clamp(9.75px, 2.9vw, 12.5px);
+    letter-spacing: -0.025em;
+  }
+
+  .lists-screen .tab-badge {
+    margin-left: 2px;
+    padding: 1px 4px;
+  }
 }
 
 .lists-screen .tab-badge {
@@ -5114,6 +5130,17 @@ body.on-login #app {
   display: none;
 }
 
+.zufall-head {
+  z-index: 5;
+  min-height: 44px;
+  padding-right: 42px;
+}
+
+.zufall-head .sheet-close {
+  z-index: 6;
+  top: 10px;
+}
+
 .sheet-panel.is-search .sheet-title {
   padding: 0 36px;
 }
@@ -5124,6 +5151,8 @@ body.on-login #app {
   flex-direction: column;
   gap: 6px;
   padding: 0 2px 8px;
+  position: relative;
+  z-index: 1;
 }
 
 .zufall-pool-label {
