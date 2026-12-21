@@ -168,68 +168,92 @@ img { max-width: 100%; display: block; }
   display: flex;
   align-items: center;
   flex: 0 0 auto;
+  transition: opacity 0.45s ease, flex-basis 0.45s ease, width 0.45s ease, margin 0.45s ease;
+}
+
+.cloud-status-slot.is-faded {
+  opacity: 0;
+  flex: 0 0 0;
+  width: 0;
+  margin: 0;
+  overflow: hidden;
+  pointer-events: none;
 }
 
 .cloud-status {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 5px 10px;
-  border-radius: 14px;
-  font-size: 0.75rem;
-  font-weight: 650;
-  line-height: 1.2;
-  white-space: nowrap;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
-  max-width: 46vw;
-  min-width: 7.25rem;
-  justify-content: center;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  flex: 0 0 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  box-shadow: none;
+  min-width: 0;
+  max-width: none;
+  color: #7a8c9e;
 }
 
 .cloud-status-icon {
+  position: relative;
   display: grid;
   place-items: center;
+  width: 22px;
+  height: 22px;
   flex: 0 0 auto;
 }
 
 .cloud-status-icon svg {
-  width: 16px;
-  height: 16px;
+  width: 22px;
+  height: 22px;
   display: block;
 }
 
-.cloud-status-label {
-  overflow: hidden;
-  text-overflow: ellipsis;
+.cloud-status-cloud {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
 }
 
-.cloud-status--ok {
-  background: #e7f5ea;
-  color: #2e7d32;
+.cloud-status-dot {
+  position: absolute;
+  right: -1px;
+  bottom: -1px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  border: 1.5px solid #fff;
+  box-sizing: border-box;
 }
 
-.cloud-status--syncing {
-  background: #e3f0fa;
-  color: #0066B3;
+.cloud-status-dot--ok {
+  background: #22c55e;
 }
 
-.cloud-status--offline {
-  background: #fdf1e3;
-  color: #b25e00;
+.cloud-status-dot--offline {
+  background: #f59e0b;
 }
 
-.cloud-status--auth {
-  background: #fff6ea;
-  color: #8a3b12;
-  border: 1px solid #f0c9a0;
-  cursor: pointer;
+.cloud-status-dot--alert {
+  background: #e53935;
 }
 
+.cloud-status--syncing .cloud-status-icon svg {
+  animation: cloud-status-spin 1.15s linear infinite;
+}
+
+@keyframes cloud-status-spin {
+  to { transform: rotate(360deg); }
+}
+
+.cloud-status--auth,
 .cloud-status--shrink {
-  background: #e7f1fa;
-  color: #00205B;
-  border: 1px solid rgba(0, 102, 179, 0.28);
   cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
 }
 
 button.cloud-status {
@@ -238,10 +262,18 @@ button.cloud-status {
   -webkit-appearance: none;
 }
 
-@media (max-width: 360px) {
-  .cloud-status {
-    padding: 5px 8px;
-    font-size: 0.7rem;
+button.cloud-status:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cloud-status-slot {
+    transition: none;
+  }
+
+  .cloud-status--syncing .cloud-status-icon svg {
+    animation: none;
   }
 }
 
