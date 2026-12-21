@@ -2340,11 +2340,6 @@ body.on-lists.has-footer.footer-open #app {
     font-size: clamp(9.75px, 2.9vw, 12.5px);
     letter-spacing: -0.025em;
   }
-
-  .lists-screen .tab-badge {
-    margin-left: 2px;
-    padding: 0.5px 3px 0;
-  }
 }
 
 .lists-screen .tab-badge {
@@ -2356,7 +2351,7 @@ body.on-lists.has-footer.footer-open #app {
   box-sizing: border-box;
   height: 15px;
   min-width: 15px;
-  padding: 0.5px 4px 0;
+  padding: 1.5px 4px 0;
   margin-left: 3px;
   border-radius: 999px;
   background: var(--red);
@@ -2365,6 +2360,13 @@ body.on-lists.has-footer.footer-open #app {
   font-weight: 700;
   line-height: 1;
   font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 360px) {
+  .lists-screen .tab-badge {
+    margin-left: 2px;
+    padding: 1.5px 3px 0;
+  }
 }
 
 .list-toolbar {
