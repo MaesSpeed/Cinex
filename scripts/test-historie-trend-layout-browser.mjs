@@ -108,7 +108,7 @@ function historiePageHtml(baseUrl, filmeCardInner) {
 <html lang="de"><head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<link rel="stylesheet" href="${baseUrl}/styles.css?v=20261215a">
+<link rel="stylesheet" href="${baseUrl}/styles.css?v=20261221a">
 </head>
 <body class="on-historie">
 <section class="historie-screen" data-role="historie-screen">
@@ -148,7 +148,7 @@ test("index.html uses one cache-bust version for all v= assets", () => {
   assert.ok(versions.length >= 4, "expected versioned assets in index.html");
   const uniq = new Set(versions);
   assert.equal(uniq.size, 1, `mixed versions: ${[...uniq].join(", ")}`);
-  assert.equal(versions[0], "20261215a");
+  assert.equal(versions[0], "20261221a");
 });
 
 test("Historie Filme card: two trend parts one line at 375px (real markup/CSS)", async (t) => {

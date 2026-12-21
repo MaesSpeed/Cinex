@@ -1384,6 +1384,8 @@
     eye: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M2.7 12S6.1 6.6 12 6.6 21.3 12 21.3 12 17.9 17.4 12 17.4 2.7 12 2.7 12z"/><circle cx="12" cy="12" r="2.35"/></svg>`,
     eyeOff: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 5.1 19.4 20.5"/><path d="M10.1 10.4a2.35 2.35 0 0 0 3.4 3.3"/><path d="M7.1 7.6C5 8.9 3.4 11.1 2.7 12c0 0 3.4 5.4 9.3 5.4 1.6 0 3-.3 4.2-.8"/><path d="M16.8 16.1c1.8-1.2 3.2-3 3.8-4.1 0 0-1.6-2.6-4.5-4.2"/></svg>`,
     cloud: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7.5 18h9.2a4.3 4.3 0 0 0 .6-8.55 5.5 5.5 0 0 0-10.55 1.7A3.7 3.7 0 0 0 7.5 18z"/></svg>`,
+    cloudMuted: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7.5 18h9.2a4.3 4.3 0 0 0 .6-8.55 5.5 5.5 0 0 0-10.55 1.7A3.7 3.7 0 0 0 7.5 18z"/></svg>`,
+    cloudSync: `<svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66" stroke="#0066B3" stroke-width="2" stroke-linecap="round"/><path d="M20 4v5h-5" stroke="#0066B3" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M4 12a8 8 0 1 1 2.34 5.66" stroke="#0066B3" stroke-width="2" stroke-linecap="round"/><path d="M4 20v-5h5" stroke="#0066B3" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
     menu: `<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5.5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="18.5" cy="12" r="1.7"/></svg>`,
     chevron: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>`,
     chevronRight: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>`,
@@ -2658,8 +2660,34 @@
     return "";
   }
 
+  let cloudOkFadeTimer = 0;
+
+  function clearCloudOkFade() {
+    if (cloudOkFadeTimer) {
+      clearTimeout(cloudOkFadeTimer);
+      cloudOkFadeTimer = 0;
+    }
+    const slot = headerActions ? headerActions.querySelector("[data-role=cloud-status]") : null;
+    if (slot) slot.classList.remove("is-faded");
+  }
+
+  function scheduleCloudOkFade() {
+    if (cloudOkFadeTimer) {
+      clearTimeout(cloudOkFadeTimer);
+      cloudOkFadeTimer = 0;
+    }
+    if (state.cloudStatus !== "ok") return;
+    cloudOkFadeTimer = setTimeout(() => {
+      cloudOkFadeTimer = 0;
+      if (state.cloudStatus !== "ok" || !headerActions) return;
+      const slot = headerActions.querySelector("[data-role=cloud-status]");
+      if (slot) slot.classList.add("is-faded");
+    }, 2000);
+  }
+
   function setCloudStatus(status) {
     const next = status || "hidden";
+    if (next !== "ok") clearCloudOkFade();
     if (state.cloudStatus === next) {
       paintCloudStatusBadge();
       return;
@@ -2668,17 +2696,30 @@
     paintCloudStatusBadge();
   }
 
+  function cloudStatusDotClass(status) {
+    if (status === "ok") return "cloud-status-dot--ok";
+    if (status === "offline") return "cloud-status-dot--offline";
+    return "cloud-status-dot--alert";
+  }
+
+  function cloudStatusIconHtml(status) {
+    if (status === "syncing") return ICONS.cloudSync;
+    const dot = `<span class="cloud-status-dot ${cloudStatusDotClass(status)}" aria-hidden="true"></span>`;
+    return `<span class="cloud-status-cloud">${ICONS.cloudMuted}${dot}</span>`;
+  }
+
   function cloudStatusHtml() {
     if (!cloudSessionActive() && state.cloudStatus !== "auth") return "";
     const status = state.cloudStatus;
     if (!status || status === "hidden") return "";
     const label = cloudStatusLabel(status);
     const title = escapeHtml(cloudStatusTitle(status));
+    const ariaLabel = escapeHtml(label || cloudStatusTitle(status));
     const interactive = status === "auth" || status === "shrink";
     const act = status === "auth" ? "cloud-auth-open" : (status === "shrink" ? "cloud-shrink-open" : "");
     const tag = interactive ? "button" : "span";
     const type = interactive ? ` type="button" data-act="${act}"` : "";
-    return `<${tag}${type} class="cloud-status cloud-status--${status}" title="${title}" aria-live="polite" role="status"><span class="cloud-status-icon" aria-hidden="true">${ICONS.cloud}</span><span class="cloud-status-label">${label}</span></${tag}>`;
+    return `<${tag}${type} class="cloud-status cloud-status--${status}" title="${title}" aria-label="${ariaLabel}" aria-live="polite" role="status"><span class="cloud-status-icon" aria-hidden="true">${cloudStatusIconHtml(status)}</span></${tag}>`;
   }
 
   function paintCloudStatusBadge() {
@@ -2692,15 +2733,16 @@
     const wrap = `<span data-role="cloud-status" class="cloud-status-slot">${html}</span>`;
     if (el) {
       el.outerHTML = wrap;
-      return;
+    } else {
+      // Insert before account menu / logout / back cluster: prefer before .acct-slot
+      const acct = headerActions.querySelector(".acct-slot");
+      if (acct) {
+        acct.insertAdjacentHTML("beforebegin", wrap);
+      } else {
+        headerActions.insertAdjacentHTML("afterbegin", wrap);
+      }
     }
-    // Insert before account menu / logout / back cluster: prefer before .acct-slot
-    const acct = headerActions.querySelector(".acct-slot");
-    if (acct) {
-      acct.insertAdjacentHTML("beforebegin", wrap);
-      return;
-    }
-    headerActions.insertAdjacentHTML("afterbegin", wrap);
+    if (state.cloudStatus === "ok") scheduleCloudOkFade();
   }
 
   function nowIso() {
@@ -16093,6 +16135,24 @@
       entityCountPill,
       tagCountPill,
       listTabEntityCount,
+      setCloudStatusForTest(status) {
+        saveCloudSession({ token: "test-token", userId: state.user?.id || "u-test" });
+        setCloudStatus(status);
+        render();
+      },
+      ensureCloudSessionForTest() {
+        saveCloudSession({ token: "test-token", userId: state.user?.id || "u-test" });
+        render();
+      },
+      setHeaderBrandForTest({ title, pill }) {
+        const titleEl = document.querySelector("[data-role=header-title]");
+        const pillEl = document.querySelector("[data-role=header-pill]");
+        if (titleEl && title != null) titleEl.textContent = title;
+        if (pillEl) {
+          pillEl.textContent = pill || "";
+          pillEl.hidden = !pill;
+        }
+      },
     };
   }
 })();

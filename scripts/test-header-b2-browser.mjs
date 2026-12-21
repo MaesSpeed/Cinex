@@ -60,6 +60,50 @@ async function tabFontSizes(page) {
   );
 }
 
+function trackPageErrors(page) {
+  const errors = [];
+  page.on("pageerror", (err) => errors.push(String(err)));
+  return errors;
+}
+
+async function assertHeaderTitleNotClipped(page, expectedTitle) {
+  const layout = await page.evaluate((title) => {
+    const titleEl = document.querySelector("[data-role=header-title]");
+    const pillEl = document.querySelector("[data-role=header-pill]");
+    const doc = document.documentElement;
+    return {
+      title: titleEl?.textContent?.trim() || "",
+      titleClipped: titleEl ? titleEl.scrollWidth > titleEl.clientWidth + 1 : true,
+      titleScrollWidth: titleEl?.scrollWidth ?? 0,
+      titleClientWidth: titleEl?.clientWidth ?? 0,
+      pill: pillEl?.textContent?.trim() || "",
+      pageOverflow: doc.scrollWidth > doc.clientWidth + 1,
+    };
+  }, expectedTitle);
+  assert.equal(layout.title, expectedTitle, "header title text");
+  assert.equal(layout.titleClipped, false, `title “${expectedTitle}” must not ellipsize`);
+  assert.equal(layout.pageOverflow, false, "no horizontal page overflow");
+  return layout;
+}
+
+async function assertCompactCloudStatus(page) {
+  const metrics = await page.evaluate(() => {
+    const badge = document.querySelector(".cloud-status");
+    const slot = document.querySelector("[data-role=cloud-status]");
+    const target = slot || badge;
+    if (!target) return { present: false };
+    const rect = target.getBoundingClientRect();
+    return {
+      present: true,
+      width: rect.width,
+      hidden: badge?.closest(".cloud-status-slot.is-faded") != null
+        || badge?.classList.contains("is-faded"),
+    };
+  });
+  assert.equal(metrics.present, true, "cloud status must be visible");
+  assert.ok(metrics.width <= 32, `cloud status width ${metrics.width}px must be ≤ 32px`);
+}
+
 async function assertListTabsFullyVisible(page) {
   const layout = await page.evaluate(() => {
     const tabs = [...document.querySelectorAll(".lists-screen .tab")];
@@ -200,3 +244,60 @@ test("header B2: dynamic header across main screens (375px)", async (t) => {
   assert.equal(plural.many, "12 Filme");
   assert.equal(plural.tag, "6 Tags");
 });
+
+for (const viewport of MOBILE_VIEWPORTS) {
+  test(`header B2: compact cloud sync icon keeps titles at ${viewport.width}px`, async (t) => {
+    const { server, baseUrl } = await startStaticServer();
+    t.after(() => server.close());
+
+    const browser = await chromium.launch({ headless: true });
+    const page = await browser.newPage({ viewport });
+    const pageErrors = trackPageErrors(page);
+    t.after(async () => {
+      await browser.close();
+    });
+
+    await loginTester(page, baseUrl);
+    await page.waitForFunction(() => window.__CINEX_TEST__);
+
+    await page.evaluate(() => {
+      window.__CINEX_TEST__.setCloudStatusForTest("syncing");
+    });
+    await page.waitForSelector(".cloud-status.cloud-status--syncing");
+    await assertCompactCloudStatus(page);
+    await assertHeaderTitleNotClipped(page, "Watchlist");
+
+    await page.evaluate(() => {
+      window.__CINEX_TEST__.setHeaderBrandForTest({ title: "Angesehen", pill: "142 Filme" });
+    });
+    await assertHeaderTitleNotClipped(page, "Angesehen");
+    const angesehenLayout = await page.evaluate(() => ({
+      pill: document.querySelector("[data-role=header-pill]")?.textContent?.trim() || "",
+    }));
+    assert.equal(angesehenLayout.pill, "142 Filme");
+
+    await page.evaluate(() => {
+      window.__CINEX_TEST__.setCloudStatusForTest("auth");
+    });
+    await page.waitForSelector('[data-act="cloud-auth-open"]');
+    await page.click('[data-act="cloud-auth-open"]');
+    await page.waitForSelector("#safety-title");
+    assert.match(await page.locator("#safety-title").textContent(), /Anmeldung abgelaufen/);
+    await page.click('[data-act="modal-close"]');
+    await page.waitForFunction(() => !document.querySelector("#safety-title"));
+
+    const syncRequests = [];
+    page.on("request", (req) => {
+      if (req.url().includes("cinex-sync")) syncRequests.push(req.url());
+    });
+    await page.evaluate(() => {
+      window.__CINEX_TEST__.setCloudStatusForTest("shrink");
+    });
+    await page.waitForSelector('[data-act="cloud-shrink-open"]');
+    await page.click('[data-act="cloud-shrink-open"]');
+    await page.waitForTimeout(350);
+    assert.ok(syncRequests.length > 0, "cloud-shrink-open must trigger sync request");
+
+    assert.equal(pageErrors.length, 0, `no JS errors: ${pageErrors.join("; ")}`);
+  });
+}
