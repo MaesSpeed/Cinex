@@ -976,7 +976,6 @@
 
     return `
       <section class="historie-screen" data-role="historie-screen">
-        <h2 class="screen-title historie-title">Historie</h2>
         <div class="historie-sticky" data-role="historie-sticky">
           <div class="hist-pills" role="tablist" aria-label="Zeitraum">${pills}</div>
         </div>
