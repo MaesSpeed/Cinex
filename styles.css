@@ -2343,21 +2343,28 @@ body.on-lists.has-footer.footer-open #app {
 
   .lists-screen .tab-badge {
     margin-left: 2px;
-    padding: 1px 4px;
+    padding: 0.5px 3px 0;
   }
 }
 
 .lists-screen .tab-badge {
-  display: inline-block;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
   vertical-align: middle;
-  font-size: 10px;
-  font-weight: 800;
-  line-height: 1.25;
-  color: #fff;
-  background: var(--red);
-  border-radius: 9px;
-  padding: 1px 5px;
+  box-sizing: border-box;
+  height: 15px;
+  min-width: 15px;
+  padding: 0.5px 4px 0;
   margin-left: 3px;
+  border-radius: 999px;
+  background: var(--red);
+  color: #fff;
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
 }
 
 .list-toolbar {
