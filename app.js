@@ -6990,7 +6990,120 @@
     requestAnimationFrame(frame);
   }
 
+  const LIST_TAB_HEADER_TITLES = {
+    watch: "Watchlist",
+    queue: "Demnächst",
+    rated: "Bewertete",
+    tags: "Tags",
+    seen: "Angesehen",
+  };
+
+  function entityCountPill(n, mode) {
+    const count = Math.max(0, Number(n) || 0);
+    const m = mode || state.listsMode || "filme";
+    if (m === "serien") return count === 1 ? "1 Serie" : `${count} Serien`;
+    if (m === "videos") return count === 1 ? "1 Video" : `${count} Videos`;
+    return count === 1 ? "1 Film" : `${count} Filme`;
+  }
+
+  function tagCountPill(n) {
+    const count = Math.max(0, Number(n) || 0);
+    return count === 1 ? "1 Tag" : `${count} Tags`;
+  }
+
+  function listTabEntityCount() {
+    const tab = state.listTab || "watch";
+    const mode = state.listsMode || "filme";
+    const all = ratings();
+    if (mode === "serien") {
+      if (tab === "watch") return seriesWatchlist().length;
+      if (tab === "queue") return 0;
+      if (tab === "rated") return ratedSourceSeriesEpisodes().length;
+      if (tab === "tags") return customTags("film").length;
+      let rows = seriesHistory().slice();
+      if (state.seenOnlyUnrated) rows = rows.filter((row) => !all[String(row.id)]);
+      return tab === "seen" ? rows.length : 0;
+    }
+    if (mode === "videos") {
+      if (tab === "watch") return videoWatchlist().length;
+      if (tab === "queue") return videoQueue().length;
+      if (tab === "rated") {
+        const want = state.ratedFilter || "sehr-gut";
+        return allKnownVideos().filter((v) => all[String(v.id)] === want).length;
+      }
+      if (tab === "tags") return customTags("video").length;
+      let rows = videoHistory().slice();
+      if (state.seenOnlyUnrated) rows = rows.filter((v) => !all[String(v.id)]);
+      return tab === "seen" ? rows.length : 0;
+    }
+    if (tab === "watch") return watchlist().length;
+    if (tab === "queue") return queue().length;
+    if (tab === "rated") return ratedSourceFilms().length;
+    if (tab === "tags") return customTags("film").length;
+    let rows = history().slice();
+    if (state.seenOnlyUnrated) rows = rows.filter((row) => !all[String(row.id)]);
+    return tab === "seen" ? rows.length : 0;
+  }
+
+  function historieHeaderCount() {
+    const mode = state.listsMode || "filme";
+    if (mode === "serien") return seriesHistory().length;
+    if (mode === "videos") return videoHistory().length;
+    return history().length;
+  }
+
+  function siteHeaderBrandState() {
+    if (state.watchSheet === "zufall") {
+      const n = zufallMatchStats().count;
+      return { title: "Zufall", pill: entityCountPill(n, "filme") };
+    }
+    if (state.screen === "lists") {
+      const tab = state.listTab || "watch";
+      const mode = state.listsMode || "filme";
+      const title = LIST_TAB_HEADER_TITLES[tab] || "Listen";
+      const pill = tab === "tags"
+        ? tagCountPill(mode === "videos" ? customTags("video").length : customTags("film").length)
+        : entityCountPill(listTabEntityCount(), mode);
+      return { title, pill };
+    }
+    if (state.screen === "discover") {
+      return { title: "Vorschläge", pill: "" };
+    }
+    if (state.screen === "historie") {
+      const mode = state.listsMode || "filme";
+      return {
+        title: "Historie",
+        pill: entityCountPill(historieHeaderCount(), mode),
+      };
+    }
+    if (state.screen === "settings") return { title: "Einstellungen", pill: "" };
+    if (state.screen === "tags") return { title: "Tags verwalten", pill: "" };
+    if (state.screen === "tag-edit") {
+      return { title: state.tagEditId ? "Tag bearbeiten" : "Tag hinzufügen", pill: "" };
+    }
+    if (state.screen === "profiles") return { title: "Wer schaut", pill: "" };
+    if (state.screen === "profile-add") return { title: "Profil anlegen", pill: "" };
+    if (state.screen === "done") return { title: "Geschafft", pill: "" };
+    return { title: "", pill: "" };
+  }
+
+  function updateSiteHeaderBrand() {
+    const titleEl = document.querySelector("[data-role=header-title]");
+    const pillEl = document.querySelector("[data-role=header-pill]");
+    if (!titleEl || !pillEl) return;
+    const { title, pill } = siteHeaderBrandState();
+    titleEl.textContent = title;
+    if (pill) {
+      pillEl.textContent = pill;
+      pillEl.hidden = false;
+    } else {
+      pillEl.textContent = "";
+      pillEl.hidden = true;
+    }
+  }
+
   function updateHeader() {
+    updateSiteHeaderBrand();
     const menuWasOpen = !!(headerActions.querySelector(".acct-menu") && !headerActions.querySelector(".acct-menu").hidden);
     const items = [];
     if (["tags", "done", "profile-add", "tag-edit", "settings"].includes(state.screen)) {
@@ -8416,7 +8529,7 @@
       <section class="discover-results">
         <div class="suggest-results-bar">
           <button type="button" class="suggest-nav-btn" data-act="discover-filters">‹ Filter</button>
-          <h2 class="screen-title home-title">Vorschläge</h2>
+          <span class="suggest-results-bar-gap" aria-hidden="true"></span>
           <button type="button" class="suggest-nav-btn" data-act="discover-refresh">Refresh</button>
         </div>
         <div class="suggest-results">${cards || empty}</div>
@@ -8837,7 +8950,7 @@
       ["seen", "Angesehen"],
     ].map(([id, label]) => `
       <button type="button" class="tab" data-act="list-tab" data-id="${id}" aria-selected="${state.listTab === id}">
-        ${label}${id === "seen" && badge ? `<span class="badge">${badge}</span>` : ""}
+        ${label}${id === "seen" && badge ? `<span class="tab-badge">${badge}</span>` : ""}
       </button>
     `).join("");
 
@@ -9976,6 +10089,7 @@
       document.body.classList.remove("watch-sheet-open", "zufall-sheet-open");
       watchSheetEl.hidden = true;
       watchSheetEl.innerHTML = "";
+      updateSiteHeaderBrand();
       return;
     }
     let html;
@@ -10008,6 +10122,7 @@
         });
       });
     }
+    updateSiteHeaderBrand();
     if (state.watchSheet === "zufall") {
       mountZufallCarousel();
       paintZufallFilterOverflow();
@@ -10104,6 +10219,7 @@
       watchSheetEl.innerHTML = "";
     }
     updateFooter();
+    updateSiteHeaderBrand();
   }
 
   function landOnWatchlist() {
@@ -11548,6 +11664,7 @@
     if (!box) return;
     box.innerHTML = renderZufallSourceChips();
     paintChipOverflow();
+    updateSiteHeaderBrand();
   }
 
   function toggleZufallSource(id) {
@@ -11715,6 +11832,7 @@
     if (!zone) return;
     zone.outerHTML = renderZufallFilterBar();
     paintZufallFilterOverflow();
+    updateSiteHeaderBrand();
   }
 
   function zufallSheetCountMarkup(stats) {
@@ -11789,6 +11907,7 @@
     const empty = root && root.parentElement && root.parentElement.querySelector("[data-role=zufall-empty]");
     if (empty) empty.hidden = true;
     mountZufallCarousel();
+    updateSiteHeaderBrand();
   }
 
   function renderZufallSheetHtml() {
@@ -11799,7 +11918,6 @@
         ${sheetLeavesBgHtml("a")}
         <div class="sheet-head zufall-head" data-role="sheet-drag">
           <div class="sheet-handle" aria-hidden="true"></div>
-          <h2 class="sheet-title">Zufallswahl</h2>
           <button type="button" class="sheet-close" data-act="watch-sheet-close" aria-label="Schließen">${ICONS.close}</button>
         </div>
         <div class="zufall-sources" data-role="zufall-sources">${renderZufallSourceChips()}</div>
@@ -15971,6 +16089,10 @@
         return workerRequestLog.slice();
       },
       workerBudgetBlocked,
+      getSiteHeaderBrand: siteHeaderBrandState,
+      entityCountPill,
+      tagCountPill,
+      listTabEntityCount,
     };
   }
 })();
