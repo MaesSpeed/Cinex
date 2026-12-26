@@ -1,6 +1,21 @@
 (() => {
   "use strict";
 
+  const SearchHygiene = typeof CinexSearchHygiene !== "undefined" ? CinexSearchHygiene : {};
+  const SEARCH_ONLINE_DEBOUNCE_MS = SearchHygiene.SEARCH_ONLINE_DEBOUNCE_MS || 250;
+  const SEARCH_ENRICH_SETTLE_MS = SearchHygiene.SEARCH_ENRICH_SETTLE_MS || 600;
+  const SEARCH_MIN_QUERY_LEN = SearchHygiene.SEARCH_MIN_QUERY_LEN || 2;
+  const SEARCH_TRANSIENT_HINT = SearchHygiene.SEARCH_TRANSIENT_HINT
+    || "Suche kurz überlastet – Ergebnisse werden gleich aktualisiert";
+  const remoteSearchCacheKey = SearchHygiene.remoteSearchCacheKey
+    || ((path, query) => `${path}|de-DE|DE|${String(query || "").trim().toLowerCase()}`);
+  const remoteSearchAllowed = SearchHygiene.remoteSearchAllowed
+    || ((query) => String(query || "").trim().length >= SEARCH_MIN_QUERY_LEN);
+  const isTransientSearchError = SearchHygiene.isTransientSearchError
+    || ((err) => !!(err && (err.status === 429 || err.name === "AbortError")));
+  const getSearchCacheEntry = SearchHygiene.getSearchCacheEntry || (() => null);
+  const putSearchCacheEntry = SearchHygiene.putSearchCacheEntry || (() => {});
+
   const GENRE_CHIPS = [
     "Komödie", "Action", "Drama", "Thriller", "Horror", "Sci-Fi",
     "Fantasy", "Animation", "Krimi", "Abenteuer", "Romanze", "Doku",
@@ -369,7 +384,7 @@
     return !!searchProxyBase();
   }
 
-  async function proxyFetch(path, params) {
+  async function proxyFetch(path, params, fetchOpts) {
     const base = searchProxyBase();
     if (!base) {
       const err = new Error("proxy-unset");
@@ -399,7 +414,8 @@
       err.status = 429;
       throw err;
     }
-    const res = await fetch(url.toString());
+    const signal = fetchOpts && fetchOpts.signal;
+    const res = await fetch(url.toString(), signal ? { signal } : undefined);
     if (!res.ok) {
       const err = new Error("proxy");
       err.status = res.status;
@@ -422,6 +438,72 @@
   function scheduleAfterWorkerRateLimit(fn) {
     const delay = Math.max(0, workerRateLimitUntil - Date.now()) + 40;
     window.setTimeout(fn, delay);
+  }
+
+  function abortMovieSearchFetch() {
+    if (movieSearchFetchController) {
+      movieSearchFetchController.abort();
+      movieSearchFetchController = null;
+    }
+  }
+
+  function abortSeriesSearchFetch() {
+    if (seriesSearchFetchController) {
+      seriesSearchFetchController.abort();
+      seriesSearchFetchController = null;
+    }
+  }
+
+  function clearSearchRetryTimer() {
+    window.clearTimeout(searchRetryTimer);
+    searchRetryTimer = 0;
+    searchRetryKind = "";
+    searchRetryQuery = "";
+    searchRetrySeq = 0;
+    searchRetryUsed = false;
+  }
+
+  function scheduleSearchRetry(kind, query, seq) {
+    window.clearTimeout(searchRetryTimer);
+    searchRetryKind = kind;
+    searchRetryQuery = query;
+    searchRetrySeq = seq;
+    const delay = Math.max(SEARCH_ONLINE_DEBOUNCE_MS, workerRateLimitUntil - Date.now()) + 60;
+    searchRetryTimer = window.setTimeout(() => {
+      searchRetryTimer = 0;
+      if (seq !== searchSeq) return;
+      if (String(state.watchSearch || "").trim() !== query) return;
+      if (state.watchSheet !== "search") return;
+      if (kind === "movie") runTitleSearch(query, seq, { retry: true });
+      else if (kind === "series") runSeriesTitleSearch(query, seq, { retry: true });
+    }, delay);
+  }
+
+  function transientSearchFailure(err) {
+    return isTransientSearchError(err, workerRateLimitUntil, Date.now());
+  }
+
+  function setSearchTransientHint(on) {
+    const next = on ? SEARCH_TRANSIENT_HINT : "";
+    if (state.searchTransientHint === next) return;
+    state.searchTransientHint = next;
+    if (state.watchSheet === "search") scheduleSearchHintRefresh();
+  }
+
+  function refreshSearchHintSlot() {
+    if (!watchSheetEl || state.watchSheet !== "search") return;
+    const slot = watchSheetEl.querySelector("[data-role=search-hint-slot]");
+    if (!slot) return;
+    slot.innerHTML = renderSearchTransientHintHtml();
+  }
+
+  let searchHintRefreshFrame = 0;
+  function scheduleSearchHintRefresh() {
+    if (searchHintRefreshFrame) return;
+    searchHintRefreshFrame = window.requestAnimationFrame(() => {
+      searchHintRefreshFrame = 0;
+      refreshSearchHintSlot();
+    });
   }
 
   const WORKER_BUDGET_MAX_PER_10S = 20;
@@ -470,6 +552,17 @@
   let workerRateLimitBackoffStep = 0;
   const WORKER_RATE_LIMIT_BACKOFF_MS = [2000, 5000, 10000];
   const workerRequestLog = [];
+  const movieSearchCache = new Map();
+  const seriesSearchCache = new Map();
+  const searchSessionFilms = new Map();
+  let movieSearchFetchController = null;
+  let seriesSearchFetchController = null;
+  let searchRetryTimer = 0;
+  let searchRetryKind = "";
+  let searchRetryQuery = "";
+  let searchRetrySeq = 0;
+  let searchRetryUsed = false;
+  let searchDetailNotifyFrame = 0;
 
   function searchRowNeedsEnrich(film) {
     if (!film || !remoteSearchAvailable()) return false;
@@ -584,8 +677,24 @@
     enqueueSearchEnrich([film], searchEnrichToken);
   }
 
+  function flushSearchDetailNotify() {
+    searchDetailNotifyFrame = 0;
+    if (state.watchSheet === "search") return;
+    if (state.watchSheet) paintWatchSheetList();
+    if (state.screen === "lists") {
+      refreshWatchList();
+    } else if (state.screen === "done") render();
+  }
+
   function notifyLiveDetailStored(stored) {
     if (!stored) return;
+    if (state.watchSheet === "search") {
+      if (searchDetailNotifyFrame) return;
+      searchDetailNotifyFrame = window.requestAnimationFrame(() => {
+        flushSearchDetailNotify();
+      });
+      return;
+    }
     if (state.watchSheet) paintWatchSheetList();
     if (state.screen === "lists") {
       if (state.listTab === "seen" && state.justWatchedId && filmId(stored) === state.justWatchedId) render();
@@ -813,9 +922,14 @@
     searchEnrichQueue = [];
     searchEnrichQueued.clear();
     unbindSearchRowEnrich();
+    if (searchDetailNotifyFrame) {
+      window.cancelAnimationFrame(searchDetailNotifyFrame);
+      searchDetailNotifyFrame = 0;
+    }
   }
 
   function beginSeriesSearchEnrichCycle() {
+    window.clearTimeout(seriesSearchEnrichTimer);
     seriesSearchEnrichToken += 1;
     seriesSearchEnrichQueue = [];
     seriesSearchEnrichActive = 0;
@@ -1016,7 +1130,7 @@
     if (!list) return;
     const token = searchEnrichToken;
     const byId = new Map((state.searchHits || []).map((film) => [filmId(film), film]));
-    enqueueSearchEnrich(watchSheetFilms().slice(0, SEARCH_ENRICH_FIRST), token);
+    enqueueSearchEnrich(visibleSearchRowFilms(list), token);
     if (typeof IntersectionObserver === "function") {
       searchRowObserver = new IntersectionObserver((entries) => {
         if (token !== searchEnrichToken) return;
@@ -1054,7 +1168,19 @@
       if (token !== searchEnrichToken) return;
       if (state.watchSheet !== "search" || state.searchStatus === "loading") return;
       bindSearchRowEnrich();
-    }, 200);
+    }, SEARCH_ENRICH_SETTLE_MS);
+  }
+
+  let seriesSearchEnrichTimer = 0;
+  function scheduleSettledSeriesSearchEnrich() {
+    window.clearTimeout(seriesSearchEnrichTimer);
+    if (state.watchSheet !== "search" || state.searchStatus === "loading" || !isSerienListsMode()) return;
+    const token = seriesSearchEnrichToken;
+    seriesSearchEnrichTimer = window.setTimeout(() => {
+      if (token !== seriesSearchEnrichToken) return;
+      if (state.watchSheet !== "search" || state.searchStatus === "loading") return;
+      bindSeriesSearchRowEnrich();
+    }, SEARCH_ENRICH_SETTLE_MS);
   }
 
   const TMDB_POSTER_BASE = "https://image.tmdb.org/t/p/";
@@ -1779,6 +1905,7 @@
     search: "",
     searchHits: [],
     searchStatus: "",
+    searchTransientHint: "",
     zufallSources: [],
     zufallOrigin: [],
     watchSheet: null,
@@ -5036,6 +5163,23 @@
     if (changed) writeKnownFilmsMap(all);
   }
 
+  function clearSearchSessionStash() {
+    searchSessionFilms.clear();
+  }
+
+  // Online hits stay out of state.catalog and the known map: main ranks on
+  // allKnownFilms(), so adding them there would change main's order and its
+  // thin check. They are only appended after main's list (no lost films).
+  function rememberMovieSearchHits(films) {
+    if (!films || !films.length) return;
+    for (const film of films) {
+      if (!film || !film.title) continue;
+      const row = normalizeFilm(film);
+      const id = filmId(row);
+      if (id) searchSessionFilms.set(id, row);
+    }
+  }
+
   function mergeKnownIntoCatalog() {
     for (const raw of Object.values(loadKnownFilms())) {
       if (!raw) continue;
@@ -5049,7 +5193,16 @@
     const sid = String(id);
     const num = Number(String(id).replace(/^t/i, ""));
     const match = (f) => filmId(f) === sid || String(f.tmdb) === sid || Number(f.tmdb) === num;
-    const lists = [state.currentPicks, state.shortlist, state.searchHits, state.catalog, offlineFilms, FILMS, LOGIN_POSTERS];
+    const lists = [
+      state.currentPicks,
+      state.shortlist,
+      state.searchHits,
+      Array.from(searchSessionFilms.values()),
+      state.catalog,
+      offlineFilms,
+      FILMS,
+      LOGIN_POSTERS,
+    ];
     for (const list of lists) {
       const hit = (list || []).find(match);
       if (hit) return hit;
@@ -5110,7 +5263,6 @@
 
   async function enrichListCast(films) {
     if (state.watchSheet === "search" && remoteSearchAvailable() && !isSerienListsMode()) {
-      enqueueSearchEnrich(films, searchEnrichToken);
       return;
     }
     const seq = ++listCastSeq;
@@ -9114,17 +9266,27 @@
     return (` ${haystack} `).includes(` ${needle} `);
   }
 
+  // "Ocean's Eleven" folds to "ocean s eleven"; the apostrophe-free variant lets
+  // "Oceans Eleven" match too. Extra variants can only improve a film's match.
+  function searchTextVariants(value) {
+    const text = String(value || "");
+    const plain = foldSearch(text);
+    if (!plain) return [];
+    const joined = /['’`´]/.test(text) ? foldSearch(text.replace(/['’`´]/g, "")) : "";
+    return joined && joined !== plain ? [plain, joined] : [plain];
+  }
+
   function filmSearchTitleTexts(film) {
     return uniqueAliasList([
-      foldSearch(film && film.title),
-      foldSearch(film && film.original_title),
-      foldSearch(film && film.originalTitle),
-      foldSearch(film && film.name),
-    ].filter(Boolean));
+      film && film.title,
+      film && film.original_title,
+      film && film.originalTitle,
+      film && film.name,
+    ].flatMap(searchTextVariants));
   }
 
   function filmSearchAliasTexts(film) {
-    return uniqueAliasList((filmAliases(film) || []).map((row) => foldSearch(row)).filter(Boolean));
+    return uniqueAliasList((filmAliases(film) || []).flatMap(searchTextVariants));
   }
 
   function fieldMatchKind(text, q) {
@@ -9309,6 +9471,37 @@
     return Array.from(map.values());
   }
 
+  function appendSessionStashToSearchHits(displayRanked, query) {
+    const base = displayRanked || [];
+    if (!searchSessionFilms.size) return base;
+    const q = foldSearch(query);
+    if (!q) return base;
+    const seen = new Set(base.map((film) => filmId(film)));
+    const extra = [];
+    for (const film of searchSessionFilms.values()) {
+      const id = filmId(film);
+      if (!id || seen.has(id)) continue;
+      if (!scoreSearchFilm(film, q)) continue;
+      extra.push(film);
+      seen.add(id);
+    }
+    if (!extra.length) return base;
+    return base.concat(rankSearchFilms(extra, query));
+  }
+
+  function mergeRemoteTitleSearchHits(remote, query, localSnapshot) {
+    const local = localSnapshot || rankSearchFilms(allKnownFilms(), query);
+    const merged = [];
+    const seen = new Set();
+    for (const film of local.concat(remote || [])) {
+      const id = filmId(film);
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      merged.push(film);
+    }
+    return appendSessionStashToSearchHits(rankSearchFilms(merged, query, true), query);
+  }
+
   function filmsByTmdbIds(ids, pool) {
     const source = pool || allKnownFilms();
     return ids.map((num) => source.find((film) => Number(film.tmdb) === Number(num) || filmId(film) === `t${num}`)).filter(Boolean);
@@ -9359,7 +9552,7 @@
     const ranked = rankSearchFilms(allKnownFilms(), query);
     return {
       ranked,
-      visible: ranked,
+      visible: appendSessionStashToSearchHits(ranked, query),
       thin: localTitleSearchIsThin(ranked, query),
     };
   }
@@ -9474,6 +9667,11 @@
         <div class="sheet-more-sentinel" data-role="watch-more-sentinel" aria-hidden="true"></div>
       </div>
     `;
+  }
+
+  function renderSearchTransientHintHtml() {
+    if (state.watchSheet !== "search" || !state.searchTransientHint) return "";
+    return `<p class="hint" data-role="search-transient-hint">${escapeHtml(state.searchTransientHint)}</p>`;
   }
 
   function renderWatchSheetListInner() {
@@ -9623,6 +9821,7 @@
     unbindWatchMoreSentinel();
     list.innerHTML = renderWatchSheetRows(films) + renderWatchMore(watchSheetHasMore());
     list.scrollTop = scrollTop;
+    refreshSearchHintSlot();
     observeListPostersSoon(list);
     if (!isSerienListsMode()) enrichListCast(films);
     bindWatchMoreSentinel();
@@ -9630,8 +9829,7 @@
       scheduleSettledSearchEnrich();
     }
     if (state.watchSheet === "search" && state.searchStatus !== "loading" && isSerienListsMode()) {
-      enqueueSeriesSearchEnrich(watchSheetFilms(), seriesSearchEnrichToken);
-      bindSeriesSearchRowEnrich();
+      scheduleSettledSeriesSearchEnrich();
     }
   }
 
@@ -10095,6 +10293,7 @@
             <input data-act="watch-search" placeholder="${escapeHtml(placeholder)}" value="${escapeHtml(state.watchSearch)}" autocomplete="off" enterkeyhint="search">
           </div>
           ${renderWatchSearchContextBanner()}
+          <div data-role="search-hint-slot">${renderSearchTransientHintHtml()}</div>
           <section class="film-list" data-role="watch-sheet-list">${renderWatchSheetListInner()}</section>
         </div>
       `;
@@ -10222,6 +10421,7 @@
 
   function openWatchSearchSheet() {
     closeFilmMenus();
+    clearSearchSessionStash();
     if (!state.watchSheetBaselineIds) captureWatchSheetBaseline();
     state.watchSearchContext = resolveWatchSearchContext();
     state.watchSheet = "search";
@@ -10236,6 +10436,10 @@
     searchSeq += 1;
     similarSeq += 1;
     beginSearchEnrichCycle();
+    abortMovieSearchFetch();
+    abortSeriesSearchFetch();
+    clearSearchRetryTimer();
+    clearSearchSessionStash();
     unbindWatchMoreSentinel();
     teardownZufallCarousel();
     state.watchSheet = null;
@@ -10250,6 +10454,7 @@
     state.searchContextAddedIds = [];
     state.searchHits = [];
     state.searchStatus = "";
+    state.searchTransientHint = "";
     state.similarQuery = "";
     state.similarHits = [];
     state.similarStatus = "";
@@ -10757,6 +10962,10 @@
     window.clearTimeout(searchTimer);
     searchSeq += 1;
     beginSearchEnrichCycle();
+    abortMovieSearchFetch();
+    abortSeriesSearchFetch();
+    clearSearchRetryTimer();
+    setSearchTransientHint(false);
     resetWatchSheetPage();
     const q = String(query || "").trim();
     const seq = searchSeq;
@@ -10777,7 +10986,8 @@
       const found = titleSearchLocal(q);
       const local = found.visible;
       state.searchHits = local;
-      if (!remoteSearchAvailable() || !found.thin) {
+      const wantRemote = remoteSearchAvailable() && found.thin && remoteSearchAllowed(q);
+      if (!wantRemote) {
         state.searchStatus = local.length ? "ok" : "empty";
         paintWatchSheetList();
         return false;
@@ -10794,7 +11004,7 @@
           searchTimer = window.setTimeout(() => {
             if (seq !== searchSeq) return;
             runTitleSearch(q, seq);
-          }, 200);
+          }, SEARCH_ONLINE_DEBOUNCE_MS);
         }
       });
       return;
@@ -10803,82 +11013,167 @@
     searchTimer = window.setTimeout(() => {
       if (seq !== searchSeq) return;
       runTitleSearch(q, seq);
-    }, 200);
+    }, SEARCH_ONLINE_DEBOUNCE_MS);
   }
 
   function scheduleSeriesTitleSearch(query, seq) {
     beginSeriesSearchEnrichCycle();
+    abortSeriesSearchFetch();
     if (!query) {
       state.searchHits = [];
       state.searchStatus = "";
       paintWatchSheetList();
       return;
     }
-    state.searchStatus = "loading";
-    paintWatchSheetList();
+    if (!remoteSearchAllowed(query)) {
+      state.searchHits = [];
+      state.searchStatus = "empty";
+      paintWatchSheetList();
+      return;
+    }
+    const priorHits = state.searchHits;
+    state.searchStatus = priorHits.length ? "ok" : "loading";
+    if (!priorHits.length) paintWatchSheetList();
     searchTimer = window.setTimeout(() => {
       if (seq !== searchSeq) return;
       runSeriesTitleSearch(query, seq);
-    }, 200);
+    }, SEARCH_ONLINE_DEBOUNCE_MS);
   }
 
-  async function runSeriesTitleSearch(query, scheduledSeq) {
+  async function runSeriesTitleSearch(query, scheduledSeq, opts) {
     const seq = scheduledSeq || searchSeq;
+    const isRetry = !!(opts && opts.retry);
     if (seq !== searchSeq) return;
     if (!remoteSearchAvailable()) {
       state.searchHits = [];
       state.searchStatus = "unavailable";
+      setSearchTransientHint(false);
       paintWatchSheetList();
       return;
     }
+    if (!remoteSearchAllowed(query)) {
+      state.searchHits = [];
+      state.searchStatus = "empty";
+      setSearchTransientHint(false);
+      paintWatchSheetList();
+      return;
+    }
+    const priorHits = (state.searchHits || []).slice();
+    const cacheKey = remoteSearchCacheKey("/search/tv", query);
+    const cached = getSearchCacheEntry(seriesSearchCache, cacheKey);
+    if (cached) {
+      const remote = (cached.results || []).map(fromTmdbTv).filter((row) => row && row.title);
+      state.searchHits = remote;
+      state.searchStatus = remote.length ? "ok" : "empty";
+      setSearchTransientHint(false);
+      paintWatchSheetList();
+      return;
+    }
+    abortSeriesSearchFetch();
+    const controller = new AbortController();
+    seriesSearchFetchController = controller;
     try {
-      const data = await proxyFetch("/search/tv", { query });
+      const data = await proxyFetch("/search/tv", { query }, { signal: controller.signal });
       if (seq !== searchSeq) return;
+      seriesSearchFetchController = null;
+      putSearchCacheEntry(seriesSearchCache, cacheKey, data);
       const remote = (data.results || []).map(fromTmdbTv).filter((row) => row && row.title);
       state.searchHits = remote;
       state.searchStatus = remote.length ? "ok" : "empty";
+      setSearchTransientHint(false);
+      clearSearchRetryTimer();
       paintWatchSheetList();
-      const token = seriesSearchEnrichToken;
-      enqueueSeriesSearchEnrich(state.searchHits || [], token);
     } catch (err) {
       if (seq !== searchSeq) return;
+      seriesSearchFetchController = null;
+      if (err && err.name === "AbortError") return;
+      if (transientSearchFailure(err)) {
+        if (priorHits.length) state.searchHits = priorHits;
+        state.searchStatus = state.searchHits.length ? "ok" : "empty";
+        setSearchTransientHint(true);
+        paintWatchSheetList();
+        const canRetry = SearchHygiene.shouldRetryTransientSearch
+          ? SearchHygiene.shouldRetryTransientSearch(isRetry || searchRetryUsed)
+          : !isRetry && !searchRetryUsed;
+        if (canRetry) {
+          searchRetryUsed = true;
+          scheduleSearchRetry("series", query, seq);
+        }
+        return;
+      }
       state.searchHits = [];
+      setSearchTransientHint(false);
       state.searchStatus = err && err.status === 404 ? "unavailable" : "offline";
       paintWatchSheetList();
     }
   }
 
-  async function runTitleSearch(query, scheduledSeq) {
+  async function runTitleSearch(query, scheduledSeq, opts) {
     if (!state.catalog.length) await loadCatalog();
     const seq = scheduledSeq || searchSeq;
+    const isRetry = !!(opts && opts.retry);
     if (seq !== searchSeq) return;
     const found = titleSearchLocal(query);
+    const localSnapshot = found.ranked;
     const local = found.visible;
+    const priorHits = (state.searchHits || []).slice();
     if (seq !== searchSeq) return;
     state.searchHits = local;
-    if (!remoteSearchAvailable() || !found.thin) {
+    const wantRemote = remoteSearchAvailable() && found.thin && remoteSearchAllowed(query);
+    if (!wantRemote) {
       state.searchStatus = local.length ? "ok" : "empty";
+      setSearchTransientHint(false);
       paintWatchSheetList();
       return;
     }
-    try {
-      const data = await proxyFetch("/search/movie", { query });
-      if (seq !== searchSeq) return;
-      const remote = (data.results || []).map(fromTmdbMovie).filter((film) => film && film.title);
-      const merged = [];
-      const seen = new Set();
-      for (const film of local.concat(remote)) {
-        const id = filmId(film);
-        if (!id || seen.has(id)) continue;
-        seen.add(id);
-        merged.push(film);
-      }
-      state.searchHits = rankSearchFilms(merged, query, true);
+    const cacheKey = remoteSearchCacheKey("/search/movie", query);
+    const cached = getSearchCacheEntry(movieSearchCache, cacheKey);
+    if (cached) {
+      const remote = (cached.results || []).map(fromTmdbMovie).filter((film) => film && film.title);
+      state.searchHits = mergeRemoteTitleSearchHits(remote, query, localSnapshot);
+      rememberMovieSearchHits(remote);
       state.searchStatus = state.searchHits.length ? "ok" : "empty";
-    } catch {
+      setSearchTransientHint(false);
+      paintWatchSheetList();
+      return;
+    }
+    abortMovieSearchFetch();
+    const controller = new AbortController();
+    movieSearchFetchController = controller;
+    try {
+      const data = await proxyFetch("/search/movie", { query }, { signal: controller.signal });
       if (seq !== searchSeq) return;
-      state.searchHits = local;
-      state.searchStatus = local.length ? "ok" : "offline";
+      movieSearchFetchController = null;
+      putSearchCacheEntry(movieSearchCache, cacheKey, data);
+      const remote = (data.results || []).map(fromTmdbMovie).filter((film) => film && film.title);
+      state.searchHits = mergeRemoteTitleSearchHits(remote, query, localSnapshot);
+      rememberMovieSearchHits(remote);
+      state.searchStatus = state.searchHits.length ? "ok" : "empty";
+      setSearchTransientHint(false);
+      clearSearchRetryTimer();
+    } catch (err) {
+      if (seq !== searchSeq) return;
+      movieSearchFetchController = null;
+      if (err && err.name === "AbortError") return;
+      if (transientSearchFailure(err)) {
+        if (priorHits.length > state.searchHits.length) state.searchHits = priorHits;
+        else if (local.length && !state.searchHits.length) {
+          state.searchHits = local;
+        }
+        state.searchStatus = state.searchHits.length ? "ok" : "empty";
+        setSearchTransientHint(true);
+        const canRetry = SearchHygiene.shouldRetryTransientSearch
+          ? SearchHygiene.shouldRetryTransientSearch(isRetry || searchRetryUsed)
+          : !isRetry && !searchRetryUsed;
+        if (canRetry) {
+          searchRetryUsed = true;
+          scheduleSearchRetry("movie", query, seq);
+        }
+      } else {
+        state.searchHits = local;
+        state.searchStatus = local.length ? "ok" : "offline";
+        setSearchTransientHint(false);
+      }
     }
     if (seq !== searchSeq) return;
     paintWatchSheetList();
@@ -16072,6 +16367,25 @@
       filmListResolved,
       findFilm,
       rememberFilm,
+      rememberMovieSearchHits,
+      mergeRemoteTitleSearchHits,
+      clearSearchSessionStash,
+      titleSearchLocal,
+      localTitleSearchIsThin: (hits, query) => localTitleSearchIsThin(hits, query),
+      getSearchSessionStashSize() {
+        return searchSessionFilms.size;
+      },
+      catalogHasFilm(id) {
+        return state.catalog.some((film) => filmId(film) === String(id));
+      },
+      getSearchHitIds() {
+        return (state.searchHits || []).map((film) => filmId(film));
+      },
+      refreshSearchHintSlot,
+      setSearchTransientHintForTest(on) {
+        setSearchTransientHint(!!on);
+        refreshSearchHintSlot();
+      },
       persistKnownFilms,
       loadKnownFilms,
       queueFilmHydration,

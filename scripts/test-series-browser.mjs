@@ -292,7 +292,7 @@ test("serien: worker 404 shows calm unavailable hint", async (t) => {
   await loginTester(page, baseUrl, `http://127.0.0.1:${deadPort}`);
   await switchToSerien(page);
   await page.click('[data-act="watch-search-open"]');
-  await page.fill("[data-act=watch-search]", "x");
+  await page.fill("[data-act=watch-search]", "xy");
   await page.waitForFunction(() => /nicht erreichbar/i.test(document.body.innerText), { timeout: 8000 });
 });
 
@@ -397,7 +397,7 @@ test("serien search H1: watchlist row in results does not freeze", async (t) => 
   const tvBefore = mock.counts.tvDetail;
   for (let i = 0; i < 2; i += 1) {
     await page.click('[data-act="watch-search-open"]');
-    await page.fill("[data-act=watch-search]", "b");
+    await page.fill("[data-act=watch-search]", "br");
     await page.waitForSelector('.series-row[data-id="tv1396"]', { timeout: 8000 });
     await page.fill("[data-act=watch-search]", "");
     await page.waitForTimeout(350);
