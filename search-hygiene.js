@@ -22,6 +22,13 @@
       .trim();
   }
 
+  // Session-stash matching: treat ae/oe/ue like ä/ö/ü so Koenig still matches König.
+  function foldSearchMatch(value) {
+    var s = String(value || "").toLowerCase();
+    s = s.replace(/ä/g, "ae").replace(/ö/g, "oe").replace(/ü/g, "ue").replace(/ß/g, "ss");
+    return foldSearch(s);
+  }
+
   // Only case and whitespace are folded: umlauts and punctuation reach TMDB
   // verbatim, so "König" and "Konig" may return different results.
   function remoteSearchCacheKey(path, query, lang, region) {
@@ -111,6 +118,7 @@
     SEARCH_SHORT_SINGLE_WORD_MAX: SEARCH_SHORT_SINGLE_WORD_MAX,
     SEARCH_MOVIE_PAGE_SIZE: SEARCH_MOVIE_PAGE_SIZE,
     foldSearch: foldSearch,
+    foldSearchMatch: foldSearchMatch,
     remoteSearchCacheKey: remoteSearchCacheKey,
     remoteSearchPageCacheKey: remoteSearchPageCacheKey,
     isShortSingleWordMovieQuery: isShortSingleWordMovieQuery,

@@ -16,6 +16,8 @@ const {
   shouldRetryTransientSearch,
   getSearchCacheEntry,
   putSearchCacheEntry,
+  foldSearch,
+  foldSearchMatch,
 } = hygiene;
 
 test("remoteSearchAllowed enforces minimum query length", () => {
@@ -63,6 +65,12 @@ test("search result cache stores and returns entries", () => {
 test("transient hint text is stable german copy", () => {
   assert.match(SEARCH_TRANSIENT_HINT, /überlastet/);
   assert.match(SEARCH_TRANSIENT_HINT, /aktualisiert/);
+});
+
+test("foldSearchMatch treats German digraphs like umlauts", () => {
+  assert.equal(foldSearchMatch("Koenig"), foldSearchMatch("König"));
+  assert.equal(foldSearchMatch("Loewen"), foldSearchMatch("Löwen"));
+  assert.notEqual(foldSearchMatch("Koenig"), foldSearch("Konig"));
 });
 
 test("short single-word queries plan extra TMDB pages", () => {
