@@ -4,9 +4,13 @@ import hygiene from "../search-hygiene.js";
 
 const {
   SEARCH_MIN_QUERY_LEN,
+  SEARCH_SHORT_SINGLE_WORD_MAX,
   SEARCH_TRANSIENT_HINT,
   remoteSearchCacheKey,
+  remoteSearchPageCacheKey,
   remoteSearchAllowed,
+  isShortSingleWordMovieQuery,
+  movieSearchExtraPages,
   isTransientSearchError,
   isWorkerRateBlocked,
   shouldRetryTransientSearch,
@@ -59,4 +63,17 @@ test("search result cache stores and returns entries", () => {
 test("transient hint text is stable german copy", () => {
   assert.match(SEARCH_TRANSIENT_HINT, /überlastet/);
   assert.match(SEARCH_TRANSIENT_HINT, /aktualisiert/);
+});
+
+test("short single-word queries plan extra TMDB pages", () => {
+  assert.equal(SEARCH_SHORT_SINGLE_WORD_MAX, 5);
+  assert.equal(isShortSingleWordMovieQuery("Up"), true);
+  assert.equal(isShortSingleWordMovieQuery("Das Boot"), false);
+  assert.deepEqual(movieSearchExtraPages("Her", 20), [2, 3]);
+  assert.deepEqual(movieSearchExtraPages("Inception", 20), []);
+  assert.deepEqual(movieSearchExtraPages("Herr der Ringe", 15), [2]);
+  assert.notEqual(
+    remoteSearchPageCacheKey("/search/movie", "Up", 2),
+    remoteSearchPageCacheKey("/search/movie", "Up", 1),
+  );
 });

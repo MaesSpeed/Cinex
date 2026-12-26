@@ -15,6 +15,12 @@
     || ((err) => !!(err && (err.status === 429 || err.name === "AbortError")));
   const getSearchCacheEntry = SearchHygiene.getSearchCacheEntry || (() => null);
   const putSearchCacheEntry = SearchHygiene.putSearchCacheEntry || (() => {});
+  const remoteSearchPageCacheKey = SearchHygiene.remoteSearchPageCacheKey
+    || ((path, query, page) => `${remoteSearchCacheKey(path, query)}|page=${page}`);
+  const movieSearchExtraPages = SearchHygiene.movieSearchExtraPages || (() => []);
+  const isShortSingleWordMovieQuery = SearchHygiene.isShortSingleWordMovieQuery || (() => false);
+  const SEARCH_MOVIE_PAGE_SIZE = SearchHygiene.SEARCH_MOVIE_PAGE_SIZE || 20;
+  const SEARCH_MOVIE_EXTRA_DEBOUNCE_MS = 320;
 
   const GENRE_CHIPS = [
     "Komödie", "Action", "Drama", "Thriller", "Horror", "Sci-Fi",
@@ -445,6 +451,13 @@
       movieSearchFetchController.abort();
       movieSearchFetchController = null;
     }
+    if (movieSearchExtraController) {
+      movieSearchExtraController.abort();
+      movieSearchExtraController = null;
+    }
+    window.clearTimeout(movieSearchExtraTimer);
+    movieSearchExtraTimer = 0;
+    movieSearchExtraSeq += 1;
   }
 
   function abortSeriesSearchFetch() {
@@ -556,6 +569,9 @@
   const seriesSearchCache = new Map();
   const searchSessionFilms = new Map();
   let movieSearchFetchController = null;
+  let movieSearchExtraTimer = 0;
+  let movieSearchExtraSeq = 0;
+  let movieSearchExtraController = null;
   let seriesSearchFetchController = null;
   let searchRetryTimer = 0;
   let searchRetryKind = "";
@@ -10958,6 +10974,119 @@
     paintSimilarList();
   }
 
+  function wantMovieRemoteSearch(query) {
+    return remoteSearchAvailable() && remoteSearchAllowed(query);
+  }
+
+  function movieSearchPageCacheKey(query, page) {
+    return remoteSearchPageCacheKey("/search/movie", query, page);
+  }
+
+  function cachedMovieSearchPage(query, page) {
+    return getSearchCacheEntry(movieSearchCache, movieSearchPageCacheKey(query, page));
+  }
+
+  function rememberMovieSearchPage(query, page, data) {
+    putSearchCacheEntry(movieSearchCache, movieSearchPageCacheKey(query, page), data);
+  }
+
+  function mergedMovieSearchTmdbResults(query, maxPage) {
+    const all = [];
+    const seen = new Set();
+    const limit = Math.max(1, Number(maxPage) || 1);
+    for (let p = 1; p <= limit; p += 1) {
+      const hit = cachedMovieSearchPage(query, p);
+      if (!hit) break;
+      for (const row of hit.results || []) {
+        const id = row && row.id;
+        if (!id || seen.has(id)) continue;
+        seen.add(id);
+        all.push(row);
+      }
+    }
+    return all;
+  }
+
+  async function fetchMovieSearchPage(query, page, signal) {
+    const cached = cachedMovieSearchPage(query, page);
+    if (cached) return cached;
+    const num = Number(page) || 1;
+    const params = num > 1 ? { query, page: num } : { query };
+    const data = await proxyFetch("/search/movie", params, signal ? { signal } : undefined);
+    rememberMovieSearchPage(query, page, data);
+    return data;
+  }
+
+  function applyMovieRemoteSearchHits(query, localSnapshot, tmdbRows) {
+    const remote = (tmdbRows || []).map(fromTmdbMovie).filter((film) => film && film.title);
+    state.searchHits = mergeRemoteTitleSearchHits(remote, query, localSnapshot);
+    rememberMovieSearchHits(remote);
+    state.searchStatus = state.searchHits.length ? "ok" : "empty";
+  }
+
+  function scheduleMovieSearchExtraPages(query, seq, page1ResultCount) {
+    const extra = movieSearchExtraPages(query, page1ResultCount);
+    if (!extra.length) return;
+    const planned = [1].concat(extra);
+    if (planned.every((p) => cachedMovieSearchPage(query, p))) return;
+    window.clearTimeout(movieSearchExtraTimer);
+    movieSearchExtraSeq += 1;
+    const extraSeq = movieSearchExtraSeq;
+    movieSearchExtraTimer = window.setTimeout(() => {
+      movieSearchExtraTimer = 0;
+      if (seq !== searchSeq || extraSeq !== movieSearchExtraSeq) return;
+      if (String(state.watchSearch || "").trim() !== query) return;
+      runMovieSearchExtraPages(query, seq, extraSeq, extra);
+    }, SEARCH_MOVIE_EXTRA_DEBOUNCE_MS);
+  }
+
+  async function runMovieSearchExtraPages(query, seq, extraSeq, pages) {
+    if (seq !== searchSeq || extraSeq !== movieSearchExtraSeq) return;
+    const found = titleSearchLocal(query);
+    const localSnapshot = found.ranked;
+    const prior = (state.searchHits || []).slice();
+    const controller = new AbortController();
+    movieSearchExtraController = controller;
+    try {
+      for (const page of pages) {
+        if (seq !== searchSeq || extraSeq !== movieSearchExtraSeq) return;
+        if (String(state.watchSearch || "").trim() !== query) return;
+        if (cachedMovieSearchPage(query, page)) continue;
+        if (workerBudgetBlocked()) {
+          const remain = pages.filter((p) => p >= page && !cachedMovieSearchPage(query, p));
+          scheduleAfterWorkerRateLimit(() => {
+            if (seq === searchSeq && extraSeq === movieSearchExtraSeq && remain.length) {
+              runMovieSearchExtraPages(query, seq, extraSeq, remain);
+            }
+          });
+          return;
+        }
+        const data = await fetchMovieSearchPage(query, page, controller.signal);
+        if (seq !== searchSeq || extraSeq !== movieSearchExtraSeq) return;
+        const page1Hit = cachedMovieSearchPage(query, 1);
+        const p1len = page1Hit && page1Hit.results ? page1Hit.results.length : 0;
+        const plannedMax = Math.max(1, ...[1].concat(movieSearchExtraPages(query, p1len)), ...pages);
+        const merged = mergedMovieSearchTmdbResults(query, plannedMax);
+        applyMovieRemoteSearchHits(query, localSnapshot, merged);
+        setSearchTransientHint(false);
+        clearSearchRetryTimer();
+        paintWatchSheetList();
+        const count = (data.results || []).length;
+        if (!isShortSingleWordMovieQuery(query) && count < SEARCH_MOVIE_PAGE_SIZE) break;
+      }
+    } catch (err) {
+      if (err && err.name === "AbortError") return;
+      if (transientSearchFailure(err)) {
+        if (prior.length > (state.searchHits || []).length) state.searchHits = prior;
+        state.searchStatus = state.searchHits.length ? "ok" : "empty";
+        setSearchTransientHint(true);
+        paintWatchSheetList();
+      }
+    } finally {
+      if (movieSearchExtraController === controller) movieSearchExtraController = null;
+    }
+  }
+
   function scheduleTitleSearch(query) {
     window.clearTimeout(searchTimer);
     searchSeq += 1;
@@ -10986,7 +11115,7 @@
       const found = titleSearchLocal(q);
       const local = found.visible;
       state.searchHits = local;
-      const wantRemote = remoteSearchAvailable() && found.thin && remoteSearchAllowed(q);
+      const wantRemote = wantMovieRemoteSearch(q);
       if (!wantRemote) {
         state.searchStatus = local.length ? "ok" : "empty";
         paintWatchSheetList();
@@ -11119,38 +11248,38 @@
     const priorHits = (state.searchHits || []).slice();
     if (seq !== searchSeq) return;
     state.searchHits = local;
-    const wantRemote = remoteSearchAvailable() && found.thin && remoteSearchAllowed(query);
+    const wantRemote = wantMovieRemoteSearch(query);
     if (!wantRemote) {
       state.searchStatus = local.length ? "ok" : "empty";
       setSearchTransientHint(false);
       paintWatchSheetList();
       return;
     }
-    const cacheKey = remoteSearchCacheKey("/search/movie", query);
-    const cached = getSearchCacheEntry(movieSearchCache, cacheKey);
-    if (cached) {
-      const remote = (cached.results || []).map(fromTmdbMovie).filter((film) => film && film.title);
-      state.searchHits = mergeRemoteTitleSearchHits(remote, query, localSnapshot);
-      rememberMovieSearchHits(remote);
-      state.searchStatus = state.searchHits.length ? "ok" : "empty";
+    const page1Cached = cachedMovieSearchPage(query, 1);
+    if (page1Cached) {
+      const p1count = (page1Cached.results || []).length;
+      const planned = [1].concat(movieSearchExtraPages(query, p1count));
+      const merged = mergedMovieSearchTmdbResults(query, Math.max(...planned));
+      applyMovieRemoteSearchHits(query, localSnapshot, merged);
       setSearchTransientHint(false);
+      clearSearchRetryTimer();
       paintWatchSheetList();
+      scheduleMovieSearchExtraPages(query, seq, p1count);
       return;
     }
     abortMovieSearchFetch();
     const controller = new AbortController();
     movieSearchFetchController = controller;
     try {
-      const data = await proxyFetch("/search/movie", { query }, { signal: controller.signal });
+      const data = await fetchMovieSearchPage(query, 1, controller.signal);
       if (seq !== searchSeq) return;
       movieSearchFetchController = null;
-      putSearchCacheEntry(movieSearchCache, cacheKey, data);
-      const remote = (data.results || []).map(fromTmdbMovie).filter((film) => film && film.title);
-      state.searchHits = mergeRemoteTitleSearchHits(remote, query, localSnapshot);
-      rememberMovieSearchHits(remote);
-      state.searchStatus = state.searchHits.length ? "ok" : "empty";
+      const p1count = (data.results || []).length;
+      const merged = mergedMovieSearchTmdbResults(query, 1);
+      applyMovieRemoteSearchHits(query, localSnapshot, merged);
       setSearchTransientHint(false);
       clearSearchRetryTimer();
+      scheduleMovieSearchExtraPages(query, seq, p1count);
     } catch (err) {
       if (seq !== searchSeq) return;
       movieSearchFetchController = null;
@@ -16371,6 +16500,9 @@
       mergeRemoteTitleSearchHits,
       clearSearchSessionStash,
       titleSearchLocal,
+      wantMovieRemoteSearch,
+      movieSearchExtraPagesForTest: movieSearchExtraPages,
+      mergedMovieSearchTmdbResults,
       localTitleSearchIsThin: (hits, query) => localTitleSearchIsThin(hits, query),
       getSearchSessionStashSize() {
         return searchSessionFilms.size;

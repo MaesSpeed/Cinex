@@ -8,7 +8,9 @@ export const REMOTE_FIXTURE = join(HERE, "remote-fixture.json");
 export const MAIN_BASELINE = join(HERE, "main-baseline.json");
 export const MAIN_COMMIT = "c19ee0c42fa1a54a11c015ffa6325de3926116f6";
 export const REAL_PROXY = "https://cinex-search.iammrspeed.workers.dev";
-export const SETTLE_MS = 1400;
+// Always-online search debounce (250ms) plus lazy extra pages (320ms) needs longer
+// than the old thin-triggered single page fetch.
+export const SETTLE_MS = 2600;
 
 export const PARITY_CASES = [
   { title: "Der König der Löwen", target: "t8587" },
@@ -130,7 +132,16 @@ export function startReplayProxy(fixture, { record = false } = {}) {
       const recorded = await fetchRealOnce(key);
       if (recorded) fixture[key] = recorded;
     }
-    const hit = fixture[key];
+    let hit = fixture[key];
+    if (!hit && key.startsWith("/search/movie")) {
+      const u = new URL(`http://host${key}`);
+      const page = u.searchParams.get("page");
+      if (page && page !== "1") {
+        res.writeHead(200, headers);
+        res.end(JSON.stringify({ results: [] }));
+        return;
+      }
+    }
     if (!hit) {
       counts.missing.push(key);
       res.writeHead(404, headers);
