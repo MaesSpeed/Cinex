@@ -554,6 +554,8 @@
   const workerRequestLog = [];
   const movieSearchCache = new Map();
   const seriesSearchCache = new Map();
+  const searchSessionStashIds = new Set();
+  const searchSessionFilms = new Map();
   let movieSearchFetchController = null;
   let seriesSearchFetchController = null;
   let searchRetryTimer = 0;
@@ -5162,13 +5164,25 @@
     if (changed) writeKnownFilmsMap(all);
   }
 
+  function clearSearchSessionStash() {
+    searchSessionStashIds.clear();
+    searchSessionFilms.clear();
+  }
+
   function rememberMovieSearchHits(films) {
     if (!films || !films.length) return;
     const stored = [];
     for (const film of films) {
       if (!film || !film.title) continue;
       const row = rememberFilm(film, { persist: false });
-      if (row) stored.push(row);
+      if (row) {
+        stored.push(row);
+        const id = filmId(row);
+        if (id) {
+          searchSessionStashIds.add(id);
+          searchSessionFilms.set(id, row);
+        }
+      }
     }
     if (stored.length) persistKnownFilms(stored);
   }
@@ -8367,7 +8381,7 @@
       try { await loadCatalog(); } catch { /* keep the local pool */ }
     }
     if (seq !== coverSeq) return;
-    const pool = rankSearchFilms(allKnownFilms(), query);
+    const pool = rankSearchFilms(catalogFilmsForSearchThin(), query);
     const ranked = uniqueCoverHits(pool);
     let hits = ranked.slice(0, 6);
     if (remoteSearchAvailable() && localTitleSearchIsThin(pool, query)) {
@@ -9445,6 +9459,42 @@
     return Array.from(map.values());
   }
 
+  function catalogFilmsForSearchThin() {
+    const all = allKnownFilms();
+    if (!searchSessionStashIds.size) return all;
+    return all.filter((film) => !searchSessionStashIds.has(filmId(film)));
+  }
+
+  function appendSessionStashToSearchHits(baseline, query) {
+    const base = baseline || [];
+    if (!searchSessionFilms.size) return base;
+    const q = foldSearch(query);
+    if (!q) return base;
+    const seen = new Set(base.map((film) => filmId(film)));
+    const extra = [];
+    for (const film of searchSessionFilms.values()) {
+      const id = filmId(film);
+      if (!id || seen.has(id)) continue;
+      if (!scoreSearchFilm(film, q)) continue;
+      extra.push(film);
+      seen.add(id);
+    }
+    if (!extra.length) return base;
+    return base.concat(rankSearchFilms(extra, query));
+  }
+
+  function mergeRemoteTitleSearchHits(baseline, remote, query) {
+    const merged = [];
+    const seen = new Set();
+    for (const film of (baseline || []).concat(remote || [])) {
+      const id = filmId(film);
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      merged.push(film);
+    }
+    return appendSessionStashToSearchHits(rankSearchFilms(merged, query, true), query);
+  }
+
   function filmsByTmdbIds(ids, pool) {
     const source = pool || allKnownFilms();
     return ids.map((num) => source.find((film) => Number(film.tmdb) === Number(num) || filmId(film) === `t${num}`)).filter(Boolean);
@@ -9492,11 +9542,12 @@
   }
 
   function titleSearchLocal(query) {
-    const ranked = rankSearchFilms(allKnownFilms(), query);
+    const baseline = rankSearchFilms(catalogFilmsForSearchThin(), query);
     return {
-      ranked,
-      visible: ranked,
-      thin: localTitleSearchIsThin(ranked, query),
+      ranked: baseline,
+      baseline,
+      visible: appendSessionStashToSearchHits(baseline, query),
+      thin: localTitleSearchIsThin(baseline, query),
     };
   }
 
@@ -10364,6 +10415,7 @@
 
   function openWatchSearchSheet() {
     closeFilmMenus();
+    clearSearchSessionStash();
     if (!state.watchSheetBaselineIds) captureWatchSheetBaseline();
     state.watchSearchContext = resolveWatchSearchContext();
     state.watchSheet = "search";
@@ -10381,6 +10433,7 @@
     abortMovieSearchFetch();
     abortSeriesSearchFetch();
     clearSearchRetryTimer();
+    clearSearchSessionStash();
     unbindWatchMoreSentinel();
     teardownZufallCarousel();
     state.watchSheet = null;
@@ -11055,6 +11108,7 @@
     const isRetry = !!(opts && opts.retry);
     if (seq !== searchSeq) return;
     const found = titleSearchLocal(query);
+    const baseline = found.baseline;
     const local = found.visible;
     const priorHits = (state.searchHits || []).slice();
     if (seq !== searchSeq) return;
@@ -11071,15 +11125,7 @@
     if (cached) {
       const remote = (cached.results || []).map(fromTmdbMovie).filter((film) => film && film.title);
       rememberMovieSearchHits(remote);
-      const merged = [];
-      const seen = new Set();
-      for (const film of local.concat(remote)) {
-        const id = filmId(film);
-        if (!id || seen.has(id)) continue;
-        seen.add(id);
-        merged.push(film);
-      }
-      state.searchHits = rankSearchFilms(merged, query, true);
+      state.searchHits = mergeRemoteTitleSearchHits(baseline, remote, query);
       state.searchStatus = state.searchHits.length ? "ok" : "empty";
       setSearchTransientHint(false);
       paintWatchSheetList();
@@ -11095,15 +11141,7 @@
       putSearchCacheEntry(movieSearchCache, cacheKey, data);
       const remote = (data.results || []).map(fromTmdbMovie).filter((film) => film && film.title);
       rememberMovieSearchHits(remote);
-      const merged = [];
-      const seen = new Set();
-      for (const film of local.concat(remote)) {
-        const id = filmId(film);
-        if (!id || seen.has(id)) continue;
-        seen.add(id);
-        merged.push(film);
-      }
-      state.searchHits = rankSearchFilms(merged, query, true);
+      state.searchHits = mergeRemoteTitleSearchHits(baseline, remote, query);
       state.searchStatus = state.searchHits.length ? "ok" : "empty";
       setSearchTransientHint(false);
       clearSearchRetryTimer();
@@ -16324,8 +16362,13 @@
       findFilm,
       rememberFilm,
       rememberMovieSearchHits,
+      clearSearchSessionStash,
+      catalogFilmsForSearchThin,
       titleSearchLocal,
       localTitleSearchIsThin: (hits, query) => localTitleSearchIsThin(hits, query),
+      getSearchSessionStashSize() {
+        return searchSessionStashIds.size;
+      },
       refreshSearchHintSlot,
       setSearchTransientHintForTest(on) {
         setSearchTransientHint(!!on);

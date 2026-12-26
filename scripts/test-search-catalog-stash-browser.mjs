@@ -214,3 +214,99 @@ test("transient overload hint sits above the result list under the search field"
   const errors = await page.evaluate(() => window.__CINEX_PAGE_ERRORS__ || []);
   assert.equal(errors.length, 0);
 });
+
+function startGroesseThinProxy() {
+  const counts = { searchMovie: 0 };
+  const server = createServer((req, res) => {
+    const url = new URL(req.url, "http://127.0.0.1");
+    const path = url.pathname.replace(/\/+$/, "") || "/";
+    const headers = {
+      "Content-Type": "application/json; charset=utf-8",
+      "Access-Control-Allow-Origin": "*",
+    };
+    if (req.method === "OPTIONS") {
+      res.writeHead(204, headers);
+      res.end();
+      return;
+    }
+    if (path === "/search/movie") {
+      counts.searchMovie += 1;
+      const q = String(url.searchParams.get("query") || "");
+      const lower = q.toLowerCase();
+      if (lower.includes("groß") || lower.includes("gross")) {
+        res.writeHead(200, headers);
+        res.end(JSON.stringify({
+          results: [{
+            id: 880609,
+            title: "Große Freiheit",
+            release_date: "2021-03-11",
+            popularity: 8.2,
+            vote_count: 120,
+            genre_ids: [18],
+          }],
+        }));
+        return;
+      }
+      const batch = counts.searchMovie;
+      const results = Array.from({ length: 15 }, (_, i) => ({
+        id: 70000 + batch * 20 + i,
+        title: `Stash Sweep ${batch}-${i}`,
+        release_date: "2005-01-01",
+        popularity: 3,
+        vote_count: 40,
+        genre_ids: [18],
+      }));
+      res.writeHead(200, headers);
+      res.end(JSON.stringify({ results }));
+      return;
+    }
+    res.writeHead(404, headers);
+    res.end("{}");
+  });
+  return new Promise((resolve) => {
+    server.listen(0, "127.0.0.1", () => {
+      const { port } = server.address();
+      resolve({ server, proxyBase: `http://127.0.0.1:${port}`, counts });
+    });
+  });
+}
+
+test("session stash is excluded from thin pool so Große still runs online search", async (t) => {
+  const { server, baseUrl } = await startStaticServer();
+  const mock = await startGroesseThinProxy();
+  t.after(() => {
+    server.close();
+    mock.server.close();
+  });
+
+  const browser = await chromium.launch({ headless: true });
+  const page = await browser.newPage({
+    viewport: { width: 375, height: 667 },
+    hasTouch: true,
+    isMobile: true,
+  });
+  t.after(async () => browser.close());
+
+  await loginTester(page, baseUrl, mock.proxyBase);
+  await page.click('[data-act="watch-search-open"]');
+  await page.fill("[data-act=watch-search]", "aa");
+  await page.waitForTimeout(500);
+  assert.ok(mock.counts.searchMovie >= 1, "initial sweep should stash online hits");
+
+  const probe = await page.evaluate(() => {
+    const api = window.__CINEX_TEST__;
+    const found = api.titleSearchLocal("Große");
+    return {
+      stash: api.getSearchSessionStashSize(),
+      thin: found.thin,
+    };
+  });
+  assert.ok(probe.stash >= 10, `expected session stash, got ${probe.stash}`);
+  assert.equal(probe.thin, true, "Große must stay thin after session stash");
+
+  const before = mock.counts.searchMovie;
+  await page.fill("[data-act=watch-search]", "Große");
+  await page.waitForTimeout(500);
+  assert.ok(mock.counts.searchMovie > before, "Große should trigger online search");
+  await page.waitForSelector('.film-row[data-id="t880609"]', { timeout: 8000 });
+});
