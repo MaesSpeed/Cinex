@@ -4136,6 +4136,8 @@
       d.setHours(orig.getHours(), orig.getMinutes(), orig.getSeconds(), orig.getMilliseconds());
       return d.getTime();
     }
+    const now = Date.now();
+    if (value === dateInputValueFromTs(now) && ts > now) return now;
     return ts;
   }
 
