@@ -1,0 +1,58 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import hygiene from "../search-hygiene.js";
+
+const {
+  SEARCH_MIN_QUERY_LEN,
+  SEARCH_TRANSIENT_HINT,
+  remoteSearchCacheKey,
+  remoteSearchAllowed,
+  isTransientSearchError,
+  isWorkerRateBlocked,
+  shouldRetryTransientSearch,
+  getSearchCacheEntry,
+  putSearchCacheEntry,
+} = hygiene;
+
+test("remoteSearchAllowed enforces minimum query length", () => {
+  assert.equal(remoteSearchAllowed("z"), false);
+  assert.equal(remoteSearchAllowed("  a "), false);
+  assert.equal(remoteSearchAllowed("ab"), true);
+  assert.equal(remoteSearchAllowed("Ziemlich"), true);
+  assert.equal(SEARCH_MIN_QUERY_LEN, 2);
+});
+
+test("remoteSearchCacheKey normalizes umlauts and case", () => {
+  const a = remoteSearchCacheKey("/search/movie", "Ziemlich Beste");
+  const b = remoteSearchCacheKey("/search/movie", "ziemlich beste");
+  assert.equal(a, b);
+  assert.match(a, /^\/search\/movie\|de-DE\|DE\|/);
+});
+
+test("isTransientSearchError covers 429, budget and active backoff", () => {
+  assert.equal(isTransientSearchError({ status: 429 }, 0, 1000), true);
+  assert.equal(isTransientSearchError({ workerBudget: true, status: 429 }, 0, 1000), true);
+  assert.equal(isTransientSearchError({ name: "AbortError" }, 0, 1000), true);
+  assert.equal(isTransientSearchError({ status: 404 }, 0, 1000), false);
+  assert.equal(isWorkerRateBlocked(5000, 1000), true);
+  assert.equal(isTransientSearchError({ status: 503 }, 0, 1000), true);
+});
+
+test("shouldRetryTransientSearch allows one automatic retry", () => {
+  assert.equal(shouldRetryTransientSearch(false), true);
+  assert.equal(shouldRetryTransientSearch(true), false);
+});
+
+test("search result cache stores and returns entries", () => {
+  const cache = new Map();
+  const key = remoteSearchCacheKey("/search/tv", "dark");
+  assert.equal(getSearchCacheEntry(cache, key), null);
+  putSearchCacheEntry(cache, key, { results: [{ id: 1 }] }, 4, 60000);
+  const hit = getSearchCacheEntry(cache, key);
+  assert.deepEqual(hit.results, [{ id: 1 }]);
+});
+
+test("transient hint text is stable german copy", () => {
+  assert.match(SEARCH_TRANSIENT_HINT, /überlastet/);
+  assert.match(SEARCH_TRANSIENT_HINT, /aktualisiert/);
+});

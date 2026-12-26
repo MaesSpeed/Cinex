@@ -148,7 +148,7 @@ test("index.html uses one cache-bust version for all v= assets", () => {
   assert.ok(versions.length >= 4, "expected versioned assets in index.html");
   const uniq = new Set(versions);
   assert.equal(uniq.size, 1, `mixed versions: ${[...uniq].join(", ")}`);
-  assert.equal(versions[0], "20261221a");
+  assert.equal(versions[0], "20261226a");
 });
 
 test("Historie Filme card: two trend parts one line at 375px (real markup/CSS)", async (t) => {
