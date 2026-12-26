@@ -490,29 +490,19 @@
     if (state.watchSheet === "search") scheduleSearchHintRefresh();
   }
 
+  function refreshSearchHintSlot() {
+    if (!watchSheetEl || state.watchSheet !== "search") return;
+    const slot = watchSheetEl.querySelector("[data-role=search-hint-slot]");
+    if (!slot) return;
+    slot.innerHTML = renderSearchTransientHintHtml();
+  }
+
   let searchHintRefreshFrame = 0;
   function scheduleSearchHintRefresh() {
     if (searchHintRefreshFrame) return;
     searchHintRefreshFrame = window.requestAnimationFrame(() => {
       searchHintRefreshFrame = 0;
-      if (!watchSheetEl || state.watchSheet !== "search") return;
-      const list = watchSheetEl.querySelector("[data-role=watch-sheet-list]");
-      if (!list) return;
-      const hint = list.querySelector("[data-role=search-transient-hint]");
-      const text = state.searchTransientHint || "";
-      if (!text) {
-        if (hint) hint.remove();
-        return;
-      }
-      if (hint) {
-        hint.textContent = text;
-        return;
-      }
-      const el = document.createElement("p");
-      el.className = "hint";
-      el.dataset.role = "search-transient-hint";
-      el.textContent = text;
-      list.appendChild(el);
+      refreshSearchHintSlot();
     });
   }
 
@@ -5172,6 +5162,17 @@
     if (changed) writeKnownFilmsMap(all);
   }
 
+  function rememberMovieSearchHits(films) {
+    if (!films || !films.length) return;
+    const stored = [];
+    for (const film of films) {
+      if (!film || !film.title) continue;
+      const row = rememberFilm(film, { persist: false });
+      if (row) stored.push(row);
+    }
+    if (stored.length) persistKnownFilms(stored);
+  }
+
   function mergeKnownIntoCatalog() {
     for (const raw of Object.values(loadKnownFilms())) {
       if (!raw) continue;
@@ -9619,7 +9620,7 @@
   function renderWatchSheetListInner() {
     const all = watchSheetAllFilms();
     const films = all.slice(0, state.watchVisibleCount || WATCH_PAGE_SIZE);
-    return renderWatchSheetRows(films) + renderWatchMore(all.length > films.length) + renderSearchTransientHintHtml();
+    return renderWatchSheetRows(films) + renderWatchMore(all.length > films.length);
   }
 
   function watchSheetEmptyText() {
@@ -9761,8 +9762,9 @@
     const scrollTop = list.scrollTop;
     const films = watchSheetFilms();
     unbindWatchMoreSentinel();
-    list.innerHTML = renderWatchSheetRows(films) + renderWatchMore(watchSheetHasMore()) + renderSearchTransientHintHtml();
+    list.innerHTML = renderWatchSheetRows(films) + renderWatchMore(watchSheetHasMore());
     list.scrollTop = scrollTop;
+    refreshSearchHintSlot();
     observeListPostersSoon(list);
     if (!isSerienListsMode()) enrichListCast(films);
     bindWatchMoreSentinel();
@@ -10234,6 +10236,7 @@
             <input data-act="watch-search" placeholder="${escapeHtml(placeholder)}" value="${escapeHtml(state.watchSearch)}" autocomplete="off" enterkeyhint="search">
           </div>
           ${renderWatchSearchContextBanner()}
+          <div data-role="search-hint-slot">${renderSearchTransientHintHtml()}</div>
           <section class="film-list" data-role="watch-sheet-list">${renderWatchSheetListInner()}</section>
         </div>
       `;
@@ -11067,6 +11070,7 @@
     const cached = getSearchCacheEntry(movieSearchCache, cacheKey);
     if (cached) {
       const remote = (cached.results || []).map(fromTmdbMovie).filter((film) => film && film.title);
+      rememberMovieSearchHits(remote);
       const merged = [];
       const seen = new Set();
       for (const film of local.concat(remote)) {
@@ -11090,6 +11094,7 @@
       movieSearchFetchController = null;
       putSearchCacheEntry(movieSearchCache, cacheKey, data);
       const remote = (data.results || []).map(fromTmdbMovie).filter((film) => film && film.title);
+      rememberMovieSearchHits(remote);
       const merged = [];
       const seen = new Set();
       for (const film of local.concat(remote)) {
@@ -16318,6 +16323,14 @@
       filmListResolved,
       findFilm,
       rememberFilm,
+      rememberMovieSearchHits,
+      titleSearchLocal,
+      localTitleSearchIsThin: (hits, query) => localTitleSearchIsThin(hits, query),
+      refreshSearchHintSlot,
+      setSearchTransientHintForTest(on) {
+        setSearchTransientHint(!!on);
+        refreshSearchHintSlot();
+      },
       persistKnownFilms,
       loadKnownFilms,
       queueFilmHydration,
