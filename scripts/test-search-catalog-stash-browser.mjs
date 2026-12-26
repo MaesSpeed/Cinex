@@ -124,7 +124,7 @@ function seedDenseLocalKonigMatches(page) {
   });
 }
 
-test("online movie search stashes hits into catalog for later non-thin local prefix", async (t) => {
+test("online movie search session-stashes hits for later non-thin local prefix", async (t) => {
   const { server, baseUrl } = await startStaticServer();
   const mock = await startLionKingSearchProxy();
   t.after(() => {
@@ -418,7 +418,7 @@ test("online merge keeps main-style rank for stashed König der Löwen after swe
   assert.ok(snap.stash >= 1, "lion king should be session-stashed after online merge");
 });
 
-test("session stash is excluded from thin pool so Große still runs online search", async (t) => {
+test("session stash stays out of catalog so Große still runs online search", async (t) => {
   const { server, baseUrl } = await startStaticServer();
   const mock = await startGroesseThinProxy();
   t.after(() => {
@@ -443,13 +443,16 @@ test("session stash is excluded from thin pool so Große still runs online searc
   const probe = await page.evaluate(() => {
     const api = window.__CINEX_TEST__;
     const found = api.titleSearchLocal("Große");
+    const stashNoiseInCatalog = [...Array(15).keys()].filter((i) => api.catalogHasFilm(`t${70020 + i}`)).length;
     return {
       stash: api.getSearchSessionStashSize(),
       thin: found.thin,
+      stashNoiseInCatalog,
     };
   });
   assert.ok(probe.stash >= 10, `expected session stash, got ${probe.stash}`);
   assert.equal(probe.thin, true, "Große must stay thin after session stash");
+  assert.equal(probe.stashNoiseInCatalog, 0, "session stash must not land in catalog");
 
   const before = mock.counts.searchMovie;
   await page.fill("[data-act=watch-search]", "Große");

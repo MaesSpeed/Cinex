@@ -20,8 +20,10 @@
       .trim();
   }
 
+  // Only case and whitespace are folded: umlauts and punctuation reach TMDB
+  // verbatim, so "König" and "Konig" may return different results.
   function remoteSearchCacheKey(path, query, lang, region) {
-    var q = foldSearch(query);
+    var q = String(query || "").trim().replace(/\s+/g, " ").toLowerCase();
     var p = String(path || "").replace(/\/+$/, "") || "/";
     return p + "|" + String(lang || "de-DE") + "|" + String(region || "DE") + "|" + q;
   }

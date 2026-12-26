@@ -22,11 +22,15 @@ test("remoteSearchAllowed enforces minimum query length", () => {
   assert.equal(SEARCH_MIN_QUERY_LEN, 2);
 });
 
-test("remoteSearchCacheKey normalizes umlauts and case", () => {
+test("remoteSearchCacheKey folds case and whitespace but keeps umlauts", () => {
   const a = remoteSearchCacheKey("/search/movie", "Ziemlich Beste");
-  const b = remoteSearchCacheKey("/search/movie", "ziemlich beste");
+  const b = remoteSearchCacheKey("/search/movie", "  ziemlich   beste ");
   assert.equal(a, b);
   assert.match(a, /^\/search\/movie\|de-DE\|DE\|/);
+  assert.notEqual(
+    remoteSearchCacheKey("/search/movie", "Der König"),
+    remoteSearchCacheKey("/search/movie", "Der Konig"),
+  );
 });
 
 test("isTransientSearchError covers 429, budget and active backoff", () => {
