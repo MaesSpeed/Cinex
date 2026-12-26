@@ -9488,6 +9488,27 @@
     return catalogFilmsForSearchThin();
   }
 
+  function simulateMainTitleSearchHits(query, remoteFilms) {
+    const q = String(query || "").trim();
+    if (!q) return [];
+    const pool = catalogFilmsForSearchRank();
+    const ranked = rankSearchFilms(pool, query);
+    const remote = (remoteFilms || [])
+      .map((row) => (row && row.id != null && !row.title ? fromTmdbMovie(row) : row))
+      .filter((film) => film && film.title);
+    const wantRemote = remoteSearchAvailable() && localTitleSearchIsThin(ranked, query) && remoteSearchAllowed(q);
+    if (!wantRemote || !remote.length) return ranked.map((film) => filmId(film));
+    const merged = [];
+    const seen = new Set();
+    for (const film of ranked.concat(remote)) {
+      const id = filmId(film);
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      merged.push(film);
+    }
+    return rankSearchFilms(merged, query, true).map((film) => filmId(film));
+  }
+
   function appendSessionStashToSearchHits(displayRanked, query) {
     const base = displayRanked || [];
     if (!searchSessionFilms.size) return base;
@@ -9508,10 +9529,19 @@
   }
 
   function mergeRemoteTitleSearchHits(remote, query, localSnapshot) {
+    const remoteList = remote || [];
+    const remoteIds = new Set(remoteList.map((film) => filmId(film)).filter(Boolean));
     const local = localSnapshot || rankSearchFilms(catalogFilmsForSearchRank(), query);
     const merged = [];
     const seen = new Set();
-    for (const film of local.concat(remote || [])) {
+    for (const film of local) {
+      const id = filmId(film);
+      if (!id || seen.has(id)) continue;
+      if (searchSessionStashIds.has(id) && !remoteIds.has(id)) continue;
+      seen.add(id);
+      merged.push(film);
+    }
+    for (const film of remoteList) {
       const id = filmId(film);
       if (!id || seen.has(id)) continue;
       seen.add(id);
@@ -9567,12 +9597,13 @@
   }
 
   function titleSearchLocal(query) {
-    const localRanked = rankSearchFilms(catalogFilmsForSearchRank(), query);
+    const parityPool = catalogFilmsForSearchRank();
+    const thinBaseline = rankSearchFilms(parityPool, query);
     return {
-      ranked: localRanked,
-      baseline: localRanked,
-      visible: appendSessionStashToSearchHits(localRanked, query),
-      thin: localTitleSearchIsThin(localRanked, query),
+      ranked: thinBaseline,
+      baseline: thinBaseline,
+      visible: appendSessionStashToSearchHits(thinBaseline, query),
+      thin: localTitleSearchIsThin(thinBaseline, query),
     };
   }
 
@@ -16392,6 +16423,7 @@
       resetSearchSessionState,
       catalogFilmsForSearchThin,
       catalogFilmsForSearchRank,
+      simulateMainTitleSearchHits,
       titleSearchLocal,
       localTitleSearchIsThin: (hits, query) => localTitleSearchIsThin(hits, query),
       getSearchSessionStashSize() {

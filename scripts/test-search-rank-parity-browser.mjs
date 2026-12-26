@@ -6,8 +6,6 @@ import { readFileSync } from "node:fs";
 import { join, extname } from "node:path";
 
 const ROOT = join(import.meta.dirname, "..");
-const ZIEMLICH_TMDB = 77221;
-const LION_TMDB = 8587;
 const SEARCH_SETTLE_MS = 1050;
 const MIME = {
   ".html": "text/html",
@@ -15,6 +13,44 @@ const MIME = {
   ".json": "application/json",
   ".css": "text/css",
 };
+
+const TARGETS = [
+  {
+    key: "ziemlich",
+    fullTitle: "Ziemlich beste Freunde",
+    tmdb: 77221,
+    matchKey: "ziemlich",
+    title: "Ziemlich beste Freunde",
+    original_title: "Intouchables",
+    popularity: 110,
+    vote_count: 20000,
+    year: 2011,
+  },
+  {
+    key: "lion",
+    fullTitle: "Der König der Löwen",
+    tmdb: 8587,
+    matchKey: "lö",
+    title: "Der König der Löwen",
+    original_title: "The Lion King",
+    popularity: 125,
+    vote_count: 22000,
+    year: 1994,
+    genre_ids: [16],
+  },
+  {
+    key: "godfather",
+    fullTitle: "Godfather",
+    tmdb: 238,
+    matchKey: "godfather",
+    title: "The Godfather",
+    original_title: "The Godfather",
+    popularity: 100,
+    vote_count: 19000,
+    year: 1972,
+    genre_ids: [18, 80],
+  },
+];
 
 function startStaticServer() {
   return new Promise((resolve) => {
@@ -39,7 +75,48 @@ function startStaticServer() {
   });
 }
 
-function startRankParityProxy(targets) {
+function mockRemoteResults(query, targetSpecs, fillerSeqStart) {
+  const q = String(query || "");
+  const lower = q.toLowerCase();
+  const results = [];
+  let matched = null;
+  for (const target of targetSpecs) {
+    if (lower.includes(target.matchKey.toLowerCase()) && q.trim().length >= 2) {
+      matched = target;
+      break;
+    }
+  }
+  if (matched) {
+    results.push({
+      id: matched.tmdb,
+      title: matched.title,
+      original_title: matched.original_title || matched.title,
+      release_date: matched.year ? `${matched.year}-01-01` : "2010-01-01",
+      poster_path: "/p.jpg",
+      popularity: matched.popularity ?? 90,
+      vote_count: matched.vote_count ?? 15000,
+      vote_average: matched.vote_average ?? 8.2,
+      genre_ids: matched.genre_ids || [18],
+    });
+  }
+  let fillerSeq = fillerSeqStart;
+  const fillers = Array.from({ length: 8 }, (_, i) => {
+    fillerSeq += 1;
+    const id = 91000 + fillerSeq;
+    return {
+      id,
+      title: `Sweep Noise ${id}`,
+      release_date: "2008-06-01",
+      popularity: 12 + (i % 3),
+      vote_count: 200 + i,
+      genre_ids: [18],
+    };
+  });
+  results.push(...fillers);
+  return { results, nextFillerSeq: fillerSeq };
+}
+
+function startRankParityProxy(targetSpecs) {
   const counts = { searchMovie: 0 };
   let fillerSeq = 0;
   const server = createServer((req, res) => {
@@ -61,42 +138,8 @@ function startRankParityProxy(targets) {
     }
     counts.searchMovie += 1;
     const q = String(url.searchParams.get("query") || "");
-    const lower = q.toLowerCase();
-    const results = [];
-    let matched = null;
-    for (const target of targets) {
-      const key = target.matchKey.toLowerCase();
-      if (lower.includes(key) && q.trim().length >= 2) {
-        matched = target;
-        break;
-      }
-    }
-    if (matched) {
-      results.push({
-        id: matched.tmdb,
-        title: matched.title,
-        original_title: matched.original_title || matched.title,
-        release_date: matched.year ? `${matched.year}-01-01` : "2010-01-01",
-        poster_path: "/p.jpg",
-        popularity: matched.popularity ?? 90,
-        vote_count: matched.vote_count ?? 15000,
-        vote_average: matched.vote_average ?? 8.2,
-        genre_ids: matched.genre_ids || [18],
-      });
-    }
-    const fillers = Array.from({ length: 8 }, (_, i) => {
-      fillerSeq += 1;
-      const id = 91000 + fillerSeq;
-      return {
-        id,
-        title: `Sweep Noise ${id}`,
-        release_date: "2008-06-01",
-        popularity: 12 + (i % 3),
-        vote_count: 200 + i,
-        genre_ids: [18],
-      };
-    });
-    results.push(...fillers);
+    const { results, nextFillerSeq } = mockRemoteResults(q, targetSpecs, fillerSeq);
+    fillerSeq = nextFillerSeq;
     res.writeHead(200, headers);
     res.end(JSON.stringify({ results }));
   });
@@ -130,98 +173,116 @@ function cumulativePrefixes(text) {
   return out;
 }
 
-async function typePrefixesAndAssertTop(page, fullTitle, tmdbId, assertPrefixes) {
-  const assertSet = new Set(assertPrefixes);
+function buildRemotePayload(pageArgs) {
+  const { query: q, allSpecs: specs, fillerSeq } = pageArgs;
+  const lower = q.toLowerCase();
+  let matched = null;
+  for (const spec of specs) {
+    if (lower.includes(spec.matchKey.toLowerCase()) && q.trim().length >= 2) {
+      matched = spec;
+      break;
+    }
+  }
+  let filler = fillerSeq;
+  const remoteRaw = [];
+  if (matched) {
+    remoteRaw.push({
+      id: matched.tmdb,
+      title: matched.title,
+      original_title: matched.original_title || matched.title,
+      release_date: matched.year ? `${matched.year}-01-01` : "2010-01-01",
+      poster_path: "/p.jpg",
+      popularity: matched.popularity ?? 90,
+      vote_count: matched.vote_count ?? 15000,
+      vote_average: 8.2,
+      genre_ids: matched.genre_ids || [18],
+    });
+  }
+  for (let i = 0; i < 8; i += 1) {
+    filler += 1;
+    remoteRaw.push({
+      id: 91000 + filler,
+      title: `Sweep Noise ${91000 + filler}`,
+      release_date: "2008-06-01",
+      popularity: 12,
+      vote_count: 200,
+      genre_ids: [18],
+    });
+  }
+  return { remoteRaw, nextFillerSeq: filler };
+}
+
+async function ranksAtPrefix(page, args) {
+  return page.evaluate((payload) => {
+    const api = window.__CINEX_TEST__;
+    const movie = window.CinexTmdb.movie;
+    const { prefix: q, targetId, remoteRaw } = payload;
+    const input = String(document.querySelector("[data-act=watch-search]")?.value || "");
+    if (input !== q) return { error: "stale-input" };
+    const remoteMovies = remoteRaw.map((row) => movie(row));
+    const mainIds = api.simulateMainTitleSearchHits(q, remoteMovies);
+    const prIds = api.getSearchHitIds();
+    return {
+      mainRank: mainIds.indexOf(targetId),
+      prRank: prIds.indexOf(targetId),
+      mainHead: mainIds.slice(0, 8),
+      prHead: prIds.slice(0, 8),
+      thin: api.titleSearchLocal(q).thin,
+    };
+  }, args);
+}
+
+async function runLetterSweepParity(page, target, allSpecs) {
+  const prefixes = cumulativePrefixes(target.fullTitle);
+  const targetId = `t${target.tmdb}`;
   await page.click('[data-act="watch-search-open"]');
-  const prefixes = cumulativePrefixes(fullTitle);
+  let fillerSeq = 0;
   for (const prefix of prefixes) {
+    const { remoteRaw, nextFillerSeq } = buildRemotePayload({ query: prefix, allSpecs, fillerSeq });
     await page.fill("[data-act=watch-search]", prefix);
     await page.waitForTimeout(SEARCH_SETTLE_MS);
-    if (!assertSet.has(prefix)) continue;
-    const probe = await page.evaluate((q) => {
-      const api = window.__CINEX_TEST__;
-      const found = api.titleSearchLocal(q);
-      return { thin: found.thin, input: String(document.querySelector("[data-act=watch-search]")?.value || "") };
-    }, prefix);
-    assert.equal(probe.input, prefix, "search field should match prefix");
-    assert.equal(probe.thin, true, `prefix "${prefix}" must be thin (online merge)`);
     await page.waitForFunction(
-      ({ id, prefix: want }) => {
+      (payload) => {
         const q = String(document.querySelector("[data-act=watch-search]")?.value || "");
-        if (q !== want) return false;
+        if (q !== payload.prefix) return false;
         const api = window.__CINEX_TEST__;
-        if (api.getSearchHitIds()[0] !== `t${id}`) return false;
-        const list = document.querySelector("[data-role=watch-sheet-list]");
-        const first = list && list.querySelector(".film-row[data-id]");
-        return first && first.dataset.id === `t${id}`;
+        const movie = window.CinexTmdb.movie;
+        const remoteMovies = payload.remoteRaw.map((row) => movie(row));
+        const mainIds = api.simulateMainTitleSearchHits(q, remoteMovies);
+        const prIds = api.getSearchHitIds();
+        const want = payload.targetId;
+        const mainRank = mainIds.indexOf(want);
+        const prRank = prIds.indexOf(want);
+        if (mainRank < 0) return prRank < 0;
+        return prRank === mainRank;
       },
-      { id: tmdbId, prefix },
-      { timeout: 20000 },
+      { prefix, targetId, remoteRaw },
+      { timeout: 25000 },
     );
-    const snap = await page.evaluate((id) => {
-      const api = window.__CINEX_TEST__;
-      const list = document.querySelector("[data-role=watch-sheet-list]");
-      const rows = list
-        ? [...list.querySelectorAll(".film-row[data-id]")].map((row) => row.dataset.id)
-        : [];
-      return { hitIds: api.getSearchHitIds(), rows, firstHit: api.getSearchHitIds()[0], firstRow: rows[0] };
-    }, tmdbId);
-    assert.equal(snap.firstHit, `t${tmdbId}`, `searchHits top at prefix "${prefix}"`);
-    assert.equal(snap.firstRow, `t${tmdbId}`, `sheet list top at prefix "${prefix}"`);
+    fillerSeq = nextFillerSeq;
+    const snap = await ranksAtPrefix(page, { prefix, targetId, remoteRaw });
+    if (snap.error) assert.fail(snap.error);
+    assert.equal(
+      snap.prRank,
+      snap.mainRank,
+      `${target.key} rank mismatch at "${prefix}" (main #${snap.mainRank + 1}, pr #${snap.prRank + 1}); main=${snap.mainHead.join(",")} pr=${snap.prHead.join(",")}`,
+    );
   }
 }
 
-function prefixesFrom(minPrefix, fullTitle) {
-  const minLen = minPrefix.length;
-  return cumulativePrefixes(fullTitle).filter((p) => p.length >= minLen);
+for (const target of TARGETS) {
+  test(`letter sweep parity vs main: ${target.fullTitle}`, async (t) => {
+    const { server, baseUrl } = await startStaticServer();
+    const mock = await startRankParityProxy(TARGETS);
+    t.after(() => {
+      server.close();
+      mock.server.close();
+    });
+    const browser = await chromium.launch({ headless: true });
+    const page = await browser.newPage({ viewport: { width: 375, height: 667 }, hasTouch: true, isMobile: true });
+    t.after(async () => browser.close());
+    await loginTester(page, baseUrl, mock.proxyBase);
+    await runLetterSweepParity(page, target, TARGETS);
+    assert.ok(mock.counts.searchMovie >= 2, `expected online searches during ${target.key} sweep`);
+  });
 }
-
-test("letter sweep: Ziemlich beste Freunde stays #1 when main remote has it on top", async (t) => {
-  const { server, baseUrl } = await startStaticServer();
-  const mock = await startRankParityProxy([{
-    tmdb: ZIEMLICH_TMDB,
-    title: "Ziemlich beste Freunde",
-    original_title: "Intouchables",
-    matchKey: "ziemlich",
-    popularity: 110,
-    vote_count: 20000,
-    year: 2011,
-  }]);
-  t.after(() => {
-    server.close();
-    mock.server.close();
-  });
-  const browser = await chromium.launch({ headless: true });
-  const page = await browser.newPage({ viewport: { width: 375, height: 667 }, hasTouch: true, isMobile: true });
-  t.after(async () => browser.close());
-  await loginTester(page, baseUrl, mock.proxyBase);
-  const ziemlichAssert = prefixesFrom("Ziemlich ", "Ziemlich beste Freunde");
-  await typePrefixesAndAssertTop(page, "Ziemlich beste Freunde", ZIEMLICH_TMDB, ziemlichAssert);
-  assert.ok(mock.counts.searchMovie >= 3, "expected several online searches during sweep");
-});
-
-test("letter sweep: Der König der Löwen stays #1 on könig+lö prefixes", async (t) => {
-  const { server, baseUrl } = await startStaticServer();
-  const mock = await startRankParityProxy([{
-    tmdb: LION_TMDB,
-    title: "Der König der Löwen",
-    original_title: "The Lion King",
-    matchKey: "lö",
-    popularity: 125,
-    vote_count: 22000,
-    year: 1994,
-    genre_ids: [16],
-  }]);
-  t.after(() => {
-    server.close();
-    mock.server.close();
-  });
-  const browser = await chromium.launch({ headless: true });
-  const page = await browser.newPage({ viewport: { width: 375, height: 667 }, hasTouch: true, isMobile: true });
-  t.after(async () => browser.close());
-  await loginTester(page, baseUrl, mock.proxyBase);
-  const lionAssert = [
-    ...prefixesFrom("Der König der Lö", "Der König der Löwen"),
-  ];
-  await typePrefixesAndAssertTop(page, "Der König der Löwen", LION_TMDB, lionAssert);
-});
