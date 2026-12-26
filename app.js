@@ -556,6 +556,7 @@
   const seriesSearchCache = new Map();
   const searchSessionStashIds = new Set();
   const searchSessionFilms = new Map();
+  const searchSessionBaseCatalogIds = new Set();
   let movieSearchFetchController = null;
   let seriesSearchFetchController = null;
   let searchRetryTimer = 0;
@@ -5164,9 +5165,27 @@
     if (changed) writeKnownFilmsMap(all);
   }
 
+  function captureSearchSessionBaseCatalog() {
+    searchSessionBaseCatalogIds.clear();
+    for (const film of allKnownFilms()) {
+      const id = filmId(film);
+      if (id) searchSessionBaseCatalogIds.add(id);
+    }
+  }
+
   function clearSearchSessionStash() {
     searchSessionStashIds.clear();
     searchSessionFilms.clear();
+  }
+
+  function resetSearchSessionState() {
+    clearSearchSessionStash();
+    captureSearchSessionBaseCatalog();
+  }
+
+  function clearSearchSessionState() {
+    clearSearchSessionStash();
+    searchSessionBaseCatalogIds.clear();
   }
 
   function rememberMovieSearchHits(films) {
@@ -5178,7 +5197,7 @@
       if (row) {
         stored.push(row);
         const id = filmId(row);
-        if (id) {
+        if (id && !searchSessionBaseCatalogIds.has(id)) {
           searchSessionStashIds.add(id);
           searchSessionFilms.set(id, row);
         }
@@ -9465,8 +9484,8 @@
     return all.filter((film) => !searchSessionStashIds.has(filmId(film)));
   }
 
-  function appendSessionStashToSearchHits(baseline, query) {
-    const base = baseline || [];
+  function appendSessionStashToSearchHits(displayRanked, query) {
+    const base = displayRanked || [];
     if (!searchSessionFilms.size) return base;
     const q = foldSearch(query);
     if (!q) return base;
@@ -9475,6 +9494,7 @@
     for (const film of searchSessionFilms.values()) {
       const id = filmId(film);
       if (!id || seen.has(id)) continue;
+      if (searchSessionBaseCatalogIds.has(id)) continue;
       if (!scoreSearchFilm(film, q)) continue;
       extra.push(film);
       seen.add(id);
@@ -9483,10 +9503,11 @@
     return base.concat(rankSearchFilms(extra, query));
   }
 
-  function mergeRemoteTitleSearchHits(baseline, remote, query) {
+  function mergeRemoteTitleSearchHits(remote, query, localSnapshot) {
+    const local = localSnapshot || rankSearchFilms(allKnownFilms(), query);
     const merged = [];
     const seen = new Set();
-    for (const film of (baseline || []).concat(remote || [])) {
+    for (const film of local.concat(remote || [])) {
       const id = filmId(film);
       if (!id || seen.has(id)) continue;
       seen.add(id);
@@ -9542,12 +9563,13 @@
   }
 
   function titleSearchLocal(query) {
-    const baseline = rankSearchFilms(catalogFilmsForSearchThin(), query);
+    const thinBaseline = rankSearchFilms(catalogFilmsForSearchThin(), query);
+    const mainRanked = rankSearchFilms(allKnownFilms(), query);
     return {
-      ranked: baseline,
-      baseline,
-      visible: appendSessionStashToSearchHits(baseline, query),
-      thin: localTitleSearchIsThin(baseline, query),
+      ranked: mainRanked,
+      baseline: thinBaseline,
+      visible: appendSessionStashToSearchHits(mainRanked, query),
+      thin: localTitleSearchIsThin(thinBaseline, query),
     };
   }
 
@@ -10415,7 +10437,7 @@
 
   function openWatchSearchSheet() {
     closeFilmMenus();
-    clearSearchSessionStash();
+    resetSearchSessionState();
     if (!state.watchSheetBaselineIds) captureWatchSheetBaseline();
     state.watchSearchContext = resolveWatchSearchContext();
     state.watchSheet = "search";
@@ -10433,7 +10455,7 @@
     abortMovieSearchFetch();
     abortSeriesSearchFetch();
     clearSearchRetryTimer();
-    clearSearchSessionStash();
+    clearSearchSessionState();
     unbindWatchMoreSentinel();
     teardownZufallCarousel();
     state.watchSheet = null;
@@ -11108,7 +11130,7 @@
     const isRetry = !!(opts && opts.retry);
     if (seq !== searchSeq) return;
     const found = titleSearchLocal(query);
-    const baseline = found.baseline;
+    const localSnapshot = found.ranked;
     const local = found.visible;
     const priorHits = (state.searchHits || []).slice();
     if (seq !== searchSeq) return;
@@ -11124,8 +11146,8 @@
     const cached = getSearchCacheEntry(movieSearchCache, cacheKey);
     if (cached) {
       const remote = (cached.results || []).map(fromTmdbMovie).filter((film) => film && film.title);
+      state.searchHits = mergeRemoteTitleSearchHits(remote, query, localSnapshot);
       rememberMovieSearchHits(remote);
-      state.searchHits = mergeRemoteTitleSearchHits(baseline, remote, query);
       state.searchStatus = state.searchHits.length ? "ok" : "empty";
       setSearchTransientHint(false);
       paintWatchSheetList();
@@ -11140,8 +11162,8 @@
       movieSearchFetchController = null;
       putSearchCacheEntry(movieSearchCache, cacheKey, data);
       const remote = (data.results || []).map(fromTmdbMovie).filter((film) => film && film.title);
+      state.searchHits = mergeRemoteTitleSearchHits(remote, query, localSnapshot);
       rememberMovieSearchHits(remote);
-      state.searchHits = mergeRemoteTitleSearchHits(baseline, remote, query);
       state.searchStatus = state.searchHits.length ? "ok" : "empty";
       setSearchTransientHint(false);
       clearSearchRetryTimer();
@@ -16362,12 +16384,17 @@
       findFilm,
       rememberFilm,
       rememberMovieSearchHits,
+      mergeRemoteTitleSearchHits,
       clearSearchSessionStash,
+      resetSearchSessionState,
       catalogFilmsForSearchThin,
       titleSearchLocal,
       localTitleSearchIsThin: (hits, query) => localTitleSearchIsThin(hits, query),
       getSearchSessionStashSize() {
         return searchSessionStashIds.size;
+      },
+      getSearchHitIds() {
+        return (state.searchHits || []).map((film) => filmId(film));
       },
       refreshSearchHintSlot,
       setSearchTransientHintForTest(on) {

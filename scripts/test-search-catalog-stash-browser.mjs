@@ -271,6 +271,153 @@ function startGroesseThinProxy() {
   });
 }
 
+function startRankingParityProxy() {
+  const counts = { searchMovie: 0 };
+  const LION = {
+    id: LION_KING_TMDB,
+    title: "Der König der Löwen",
+    original_title: "The Lion King",
+    release_date: "1994-06-15",
+    poster_path: "/lk.jpg",
+    popularity: 120.5,
+    vote_count: 18000,
+    vote_average: 8.3,
+    genre_ids: [16],
+  };
+  const server = createServer((req, res) => {
+    const url = new URL(req.url, "http://127.0.0.1");
+    const path = url.pathname.replace(/\/+$/, "") || "/";
+    const headers = {
+      "Content-Type": "application/json; charset=utf-8",
+      "Access-Control-Allow-Origin": "*",
+    };
+    if (req.method === "OPTIONS") {
+      res.writeHead(204, headers);
+      res.end();
+      return;
+    }
+    if (path === "/search/movie") {
+      counts.searchMovie += 1;
+      const q = String(url.searchParams.get("query") || "");
+      const lower = q.toLowerCase();
+      if (lower.includes("könig") && (lower.includes("lö") || lower.includes("loew"))) {
+        res.writeHead(200, headers);
+        res.end(JSON.stringify({
+          results: [
+            LION,
+            {
+              id: 99101,
+              title: "Der König der Nacht",
+              release_date: "2010-01-01",
+              popularity: 4,
+              vote_count: 80,
+              genre_ids: [18],
+            },
+            {
+              id: 99102,
+              title: "Der König der Ringe",
+              release_date: "2001-01-01",
+              popularity: 3,
+              vote_count: 40,
+              genre_ids: [12],
+            },
+          ],
+        }));
+        return;
+      }
+      const batch = counts.searchMovie;
+      const results = Array.from({ length: 12 }, (_, i) => ({
+        id: 60000 + batch * 20 + i,
+        title: `Stash Sweep ${batch}-${i}`,
+        release_date: "2005-01-01",
+        popularity: 2,
+        vote_count: 20,
+        genre_ids: [18],
+      }));
+      res.writeHead(200, headers);
+      res.end(JSON.stringify({ results }));
+      return;
+    }
+    res.writeHead(404, headers);
+    res.end("{}");
+  });
+  return new Promise((resolve) => {
+    server.listen(0, "127.0.0.1", () => {
+      const { port } = server.address();
+      resolve({ server, proxyBase: `http://127.0.0.1:${port}`, counts });
+    });
+  });
+}
+
+test("online merge keeps main-style rank for stashed König der Löwen after sweep", async (t) => {
+  const { server, baseUrl } = await startStaticServer();
+  const mock = await startRankingParityProxy();
+  t.after(() => {
+    server.close();
+    mock.server.close();
+  });
+
+  const browser = await chromium.launch({ headless: true });
+  const page = await browser.newPage({
+    viewport: { width: 375, height: 667 },
+    hasTouch: true,
+    isMobile: true,
+  });
+  t.after(async () => browser.close());
+
+  await loginTester(page, baseUrl, mock.proxyBase);
+  await page.click('[data-act="watch-search-open"]');
+  const thinProbe = await page.evaluate(() => window.__CINEX_TEST__.titleSearchLocal("Der König der Lö").thin);
+  assert.equal(thinProbe, true, "Der König der Lö must be thin enough to run online merge in test catalog");
+  await page.fill("[data-act=watch-search]", "Der König der Lö");
+  await page.waitForSelector(`.film-row[data-id="t${LION_KING_TMDB}"]`, { timeout: 15000 });
+  await page.waitForTimeout(400);
+  assert.ok(mock.counts.searchMovie >= 1, "expected online movie search for könig lö");
+
+  const snap = await page.evaluate((lionId) => {
+    const api = window.__CINEX_TEST__;
+    const movie = window.CinexTmdb.movie;
+    const query = "Der König der Lö";
+    const remote = [
+      movie({
+        id: lionId,
+        title: "Der König der Löwen",
+        original_title: "The Lion King",
+        release_date: "1994-06-15",
+        popularity: 120.5,
+        vote_count: 18000,
+        vote_average: 8.3,
+        genre_ids: [16],
+      }),
+      movie({
+        id: 99101,
+        title: "Der König der Nacht",
+        release_date: "2010-01-01",
+        popularity: 4,
+        vote_count: 80,
+        genre_ids: [18],
+      }),
+    ].filter(Boolean);
+    const hitIds = api.getSearchHitIds();
+    const list = document.querySelector("[data-role=watch-sheet-list]");
+    const rows = list
+      ? [...list.querySelectorAll(".film-row[data-id]")].map((row) => row.dataset.id)
+      : [];
+    const lionKey = `t${lionId}`;
+    return {
+      hitRank: hitIds.indexOf(lionKey),
+      rowRank: rows.indexOf(lionKey),
+      firstHit: hitIds[0],
+      firstRow: rows[0],
+      stash: api.getSearchSessionStashSize(),
+    };
+  }, LION_KING_TMDB);
+
+  assert.equal(snap.hitRank, 0, `searchHits should rank König der Löwen first, got ${snap.firstHit}`);
+  assert.equal(snap.rowRank, 0, `UI list should match searchHits, got rows ${snap.firstRow}`);
+  assert.ok(snap.stash >= 1, "lion king should be session-stashed after online merge");
+});
+
 test("session stash is excluded from thin pool so Große still runs online search", async (t) => {
   const { server, baseUrl } = await startStaticServer();
   const mock = await startGroesseThinProxy();
