@@ -382,14 +382,10 @@ button.cloud-status:focus-visible {
     0 1px 4px rgba(8, 18, 32, 0.2);
 }
 
-.site-header .acct-plate .acct-letter-rim,
-.site-header .acct-plate .acct-letter-fill {
+.site-header .acct-btn .acct-plate .acct-letter-rim,
+.site-header .acct-btn .acct-plate .acct-letter-fill {
   font-size: 19px;
   font-weight: 650;
-}
-
-.site-header .acct-plate .acct-letter-rim {
-  -webkit-text-stroke-width: 0.8px;
 }
 
 .acct-btn .acct-plate {
@@ -509,6 +505,18 @@ button.cloud-status:focus-visible {
 
 .acct-plate.is-lava .acct-letter-rim {
   -webkit-text-stroke: 1px #f2b15a;
+}
+
+.site-header .acct-btn .acct-plate .acct-letter-rim {
+  -webkit-text-stroke: 0.8px rgba(32, 24, 18, 0.55);
+}
+
+.site-header .acct-btn .acct-plate.is-schwarz .acct-letter-rim {
+  -webkit-text-stroke: 0.8px rgba(255, 236, 220, 0.72);
+}
+
+.site-header .acct-btn .acct-plate.is-lava .acct-letter-rim {
+  -webkit-text-stroke: 0.8px #f2b15a;
 }
 
 .acct-letter-fill {
