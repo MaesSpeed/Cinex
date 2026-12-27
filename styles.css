@@ -148,7 +148,7 @@ img { max-width: 100%; display: block; }
 .header-pill {
   flex: 0 0 auto;
   font-size: 12px;
-  font-weight: 800;
+  font-weight: 500;
   line-height: 1.2;
   color: #005291;
   background: var(--blue-soft);
@@ -200,14 +200,14 @@ img { max-width: 100%; display: block; }
   position: relative;
   display: grid;
   place-items: center;
-  width: 22px;
-  height: 22px;
+  width: 18px;
+  height: 18px;
   flex: 0 0 auto;
 }
 
 .cloud-status-icon svg {
-  width: 22px;
-  height: 22px;
+  width: 18px;
+  height: 18px;
   display: block;
 }
 
@@ -215,8 +215,8 @@ img { max-width: 100%; display: block; }
   position: relative;
   display: grid;
   place-items: center;
-  width: 22px;
-  height: 22px;
+  width: 18px;
+  height: 18px;
 }
 
 .cloud-status-dot {
@@ -382,6 +382,12 @@ button.cloud-status:focus-visible {
     0 1px 4px rgba(8, 18, 32, 0.2);
 }
 
+.site-header .acct-btn .acct-plate .acct-letter-rim,
+.site-header .acct-btn .acct-plate .acct-letter-fill {
+  font-size: 19px;
+  font-weight: 650;
+}
+
 .acct-btn .acct-plate {
   box-shadow:
     0 0 0 1.5px #8ec4e6,
@@ -499,6 +505,18 @@ button.cloud-status:focus-visible {
 
 .acct-plate.is-lava .acct-letter-rim {
   -webkit-text-stroke: 1px #f2b15a;
+}
+
+.site-header .acct-btn .acct-plate .acct-letter-rim {
+  -webkit-text-stroke: 0.8px rgba(32, 24, 18, 0.55);
+}
+
+.site-header .acct-btn .acct-plate.is-schwarz .acct-letter-rim {
+  -webkit-text-stroke: 0.8px rgba(255, 236, 220, 0.72);
+}
+
+.site-header .acct-btn .acct-plate.is-lava .acct-letter-rim {
+  -webkit-text-stroke: 0.8px #f2b15a;
 }
 
 .acct-letter-fill {
