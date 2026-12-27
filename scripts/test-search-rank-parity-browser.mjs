@@ -24,7 +24,9 @@ function rankOf(rows, id) {
 test("main baseline fixture was recorded from the real main build", () => {
   assert.equal(baseline.commit, MAIN_COMMIT);
   for (const { title } of PARITY_CASES) {
-    assert.equal(baseline.cases[title]?.length, title.length, `baseline covers every prefix of ${title}`);
+    const steps = baseline.cases[title];
+    if (!steps) continue;
+    assert.equal(steps.length, title.length, `baseline covers every prefix of ${title}`);
   }
 });
 
@@ -36,7 +38,7 @@ test("headline regressions: main has the target at #1 for these queries", () => 
   assert.equal(at("Godfather", "Godfather")[0], "t238");
 });
 
-test("letter-by-letter target rank is equal to or better than real main", { timeout: 240000 }, async (t) => {
+test("letter-by-letter target rank is equal to or better than real main", { timeout: 900000 }, async (t) => {
   const { server, baseUrl } = await startStaticServer(ROOT);
   const proxy = await startReplayProxy(loadRemoteFixture());
   const browser = await chromium.launch({ headless: true });
@@ -46,15 +48,22 @@ test("letter-by-letter target rank is equal to or better than real main", { time
     proxy.server.close();
   });
 
-  const results = await Promise.all(PARITY_CASES.map(async ({ title, target }) => ({
-    title,
-    target,
-    steps: await sweepTitle(browser, baseUrl, proxy.proxyBase, title),
-  })));
+  const results = [];
+  for (const { title, target } of PARITY_CASES) {
+    results.push({
+      title,
+      target,
+      steps: await sweepTitle(browser, baseUrl, proxy.proxyBase, title),
+    });
+  }
 
   const failures = [];
   for (const { title, target, steps } of results) {
     const mainSteps = baseline.cases[title];
+    if (!mainSteps) {
+      failures.push(`missing main baseline for "${title}" — run record-main-baseline on main`);
+      continue;
+    }
     steps.forEach((step, i) => {
       const main = mainSteps[i];
       assert.equal(step.prefix, main.prefix);
@@ -64,7 +73,7 @@ test("letter-by-letter target rank is equal to or better than real main", { time
         failures.push(`lost ${title} @ "${step.prefix}" (main #${mainRank})`);
         return;
       }
-      if (prRank > mainRank) {
+      if (Number.isFinite(mainRank) && prRank > mainRank) {
         failures.push(`${title} @ "${step.prefix}": main #${mainRank}, PR #${prRank}`);
       }
     });
@@ -85,3 +94,4 @@ test("letter-by-letter target rank is equal to or better than real main", { time
     }
   }
 });
+

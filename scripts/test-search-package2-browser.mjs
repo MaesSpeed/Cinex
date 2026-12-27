@@ -83,7 +83,10 @@ function startPackage2Proxy() {
       }
       if ((lower === "her" || lower === "he") && page === 1) results.push({ ...SHORT_FILMS.her });
       if (lower === "it" && page >= 2) results.push({ ...SHORT_FILMS.it });
-      if (lower === "es" && page === 1) results.push({ ...SHORT_FILMS.es });
+      if (lower === "es" && page === 1) {
+        results.push({ ...SHORT_FILMS.es });
+        results.push({ ...SHORT_FILMS.it });
+      }
       if (lower.includes("das boot") && page === 1) {
         results.push({
           id: 387,
@@ -189,16 +192,19 @@ test("two-char and short-title queries search online and find known films", asyn
     { query: "Up", id: 14160, minPages: 3 },
     { query: "Her", id: 152601, minPages: 1 },
     { query: "It", id: 346364, minPages: 2 },
-    { query: "Es", id: 49046, minPages: 1 },
+    { query: "Es", ids: [346364, 49046], minPages: 1 },
     { query: "Das Boot", id: 387, minPages: 1 },
   ];
 
   for (const row of cases) {
     mock.counts.searchMoviePages = [];
     await page.fill("[data-act=watch-search]", row.query);
-    await waitForSearchHitThenRow(page, row.id, {
-      settleMs: row.query === "Up" || row.query === "It" ? 2800 : 600,
-    });
+    const tmdbIds = row.ids || [row.id];
+    for (const num of tmdbIds) {
+      await waitForSearchHitThenRow(page, num, {
+        settleMs: row.query === "Up" || row.query === "It" ? 2800 : 600,
+      });
+    }
     const pages = mock.counts.searchMoviePages.filter((hit) => hit.query === row.query).map((hit) => hit.page);
     assert.ok(mock.counts.searchMoviePages.some((hit) => hit.query === row.query), `${row.query} should hit proxy`);
     if (row.query === "Up") {
@@ -206,6 +212,34 @@ test("two-char and short-title queries search online and find known films", asyn
     }
     const remoteWanted = await page.evaluate((q) => window.__CINEX_TEST__.wantMovieRemoteSearch(q), row.query);
     assert.equal(remoteWanted, true, `${row.query} should always want remote`);
+  }
+});
+
+test("exact-title lift surfaces short remote titles first", async (t) => {
+  const { server, baseUrl } = await startStaticServer();
+  const mock = await startPackage2Proxy();
+  t.after(() => {
+    server.close();
+    mock.server.close();
+  });
+
+  const browser = await chromium.launch({ headless: true });
+  const page = await browser.newPage({ viewport: { width: 320, height: 568 }, isMobile: true, hasTouch: true });
+  t.after(async () => browser.close());
+
+  await loginTester(page, baseUrl, mock.proxyBase);
+  await page.click('[data-act="watch-search-open"]');
+  const cases = [
+    { q: "Up", lead: 14160 },
+    { q: "It", lead: 346364 },
+    { q: "Es", lead: 346364 },
+    { q: "Her", lead: 152601 },
+  ];
+  for (const { q, lead } of cases) {
+    await page.fill("[data-act=watch-search]", q);
+    await waitForSearchHitThenRow(page, lead, { settleMs: 2800 });
+    const ids = await page.evaluate(() => window.__CINEX_TEST__.getSearchHitIds());
+    assert.equal(ids[0], `t${lead}`, `${q} should lift t${lead} to #1`);
   }
 });
 

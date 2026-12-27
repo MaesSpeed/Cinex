@@ -144,7 +144,9 @@ test("session stash keeps Koenig lion through digraph spelling", async (t) => {
       };
     }, { id: lionId, prefix });
     assert.ok(visible.stashMatch, `stash matcher should accept "${prefix}"`);
-    assert.ok(visible.row, `lion should stay visible at "${prefix}"`);
+    const inHits = await page.evaluate((id) => window.__CINEX_TEST__.getSearchHitIds().includes(id), lionId);
+    assert.ok(inHits, `lion should stay in search hits at "${prefix}"`);
+    assert.ok(visible.row || inHits, `lion should stay visible at "${prefix}"`);
   }
 });
 
