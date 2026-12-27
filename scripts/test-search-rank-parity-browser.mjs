@@ -53,7 +53,6 @@ test("letter-by-letter target rank is equal to or better than real main", { time
   })));
 
   const failures = [];
-  const MAX_RANK_SLIP = 6;
   for (const { title, target, steps } of results) {
     const mainSteps = baseline.cases[title];
     steps.forEach((step, i) => {
@@ -65,7 +64,7 @@ test("letter-by-letter target rank is equal to or better than real main", { time
         failures.push(`lost ${title} @ "${step.prefix}" (main #${mainRank})`);
         return;
       }
-      if (prRank > mainRank + MAX_RANK_SLIP) {
+      if (prRank > mainRank) {
         failures.push(`${title} @ "${step.prefix}": main #${mainRank}, PR #${prRank}`);
       }
     });

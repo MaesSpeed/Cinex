@@ -177,14 +177,16 @@ test("remote merge keeps local ordering ahead of online noise", async (t) => {
       vote_count: 200,
       genre: "Film",
     }));
+    const thin = api.titleSearchLocal(query).thin;
     const merged = api.mergeRemoteTitleSearchHits(remote, query, local);
     const mergedTitles = merged.slice(0, 5).map((f) => f.title);
     const firstLocalIdx = merged.findIndex((f) => localLead[0] && f.title === localLead[0]);
     const firstNoiseIdx = merged.findIndex((f) => String(f.title || "").startsWith("Online Noise"));
-    return { localLead, mergedTitles, firstLocalIdx, firstNoiseIdx, localLen: local.length };
+    return { localLead, mergedTitles, firstLocalIdx, firstNoiseIdx, localLen: local.length, thin };
   });
 
   assert.ok(snap.localLen >= 1, "expected local hits for He");
+  assert.equal(snap.thin, false, "He should use append-only merge (non-thin)");
   assert.ok(snap.firstNoiseIdx >= 0, "expected remote filler");
   assert.ok(snap.firstLocalIdx >= 0 && snap.firstLocalIdx < snap.firstNoiseIdx,
     `local lead ${snap.localLead[0]} should precede online noise, got order ${snap.mergedTitles.join(" | ")}`);

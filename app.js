@@ -9547,65 +9547,59 @@
       seen.add(id);
     }
     if (!extra.length) return base;
-    return base.concat(rankSearchFilms(extra, query));
+    return base.concat(extra);
   }
 
+  function dedupeAppendFilms(base, extra) {
+    const seen = new Set((base || []).map((film) => filmId(film)));
+    const out = (base || []).slice();
+    for (const film of extra || []) {
+      if (!film || !film.title) continue;
+      const id = filmId(film);
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      out.push(film);
+    }
+    return out;
+  }
+
+  function appendUniqueSearchFilms(films) {
+    if (!films || !films.length) return;
+    state.searchHits = dedupeAppendFilms(state.searchHits, films);
+  }
+
+  function tmdbRowsToFilms(rows) {
+    return (rows || []).map(fromTmdbMovie).filter((film) => film && film.title);
+  }
+
+  function appendCachedMovieSearchExtraPages(query, page1ResultCount) {
+    const extraPages = movieSearchExtraPages(query, page1ResultCount);
+    if (!extraPages.length) return [];
+    const rows = [];
+    for (const page of extraPages) {
+      const hit = cachedMovieSearchPage(query, page);
+      if (hit && hit.results) rows.push(...hit.results);
+    }
+    const films = tmdbRowsToFilms(rows);
+    if (films.length) {
+      appendUniqueSearchFilms(films);
+      rememberMovieSearchHits(films);
+    }
+    return films;
+  }
+
+  // Main order: thin + remote uses rankSearchFilms(merged); non-thin keeps local order and
+  // appends online page-1 hits only. Session stash is always appended last (no re-rank).
   function mergeRemoteTitleSearchHits(remote, query, localSnapshot) {
     const local = localSnapshot || rankSearchFilms(allKnownFilms(), query);
-    const q = foldSearch(query);
-    const localIds = new Set(local.map((film) => filmId(film)));
     const remoteFilms = (remote || []).filter((film) => film && film.title);
-    const promoted = [];
-    const remoteOnly = [];
-    for (const film of remoteFilms) {
-      const id = filmId(film);
-      if (!id || localIds.has(id)) continue;
-      const scored = scoreSearchFilm(film, q);
-      const titles = filmSearchStashTitleTexts(film).map((t) => foldSearch(t));
-      const fullTitleExact = scored && scored.exactTitle
-        && titles.some((t) => t === q);
-      const shortWordExact = scored && scored.exactTitle && isShortSingleWordMovieQuery(query);
-      if (fullTitleExact || shortWordExact) promoted.push(film);
-      else remoteOnly.push(film);
+    let display;
+    if (remoteFilms.length && localTitleSearchIsThin(local, query)) {
+      display = rankSearchFilms(dedupeAppendFilms(local, remoteFilms), query, true);
+    } else {
+      display = dedupeAppendFilms(local, remoteFilms);
     }
-    const remoteHitIds = new Set(remoteFilms.map((film) => filmId(film)));
-    const liftedLocal = [];
-    const restLocal = [];
-    for (const film of local) {
-      const id = filmId(film);
-      if (id && remoteHitIds.has(id)) liftedLocal.push(film);
-      else restLocal.push(film);
-    }
-    const promotedSorted = rankSearchFilms(promoted, query);
-    const liftedSorted = rankSearchFilms(liftedLocal, query);
-    const remoteSorted = rankSearchFilms(remoteOnly, query, true);
-    const seen = new Set();
-    const out = [];
-    for (const film of promotedSorted) {
-      const id = filmId(film);
-      if (!id || seen.has(id)) continue;
-      seen.add(id);
-      out.push(film);
-    }
-    for (const film of liftedSorted) {
-      const id = filmId(film);
-      if (!id || seen.has(id)) continue;
-      seen.add(id);
-      out.push(film);
-    }
-    for (const film of restLocal) {
-      const id = filmId(film);
-      if (!id || seen.has(id)) continue;
-      seen.add(id);
-      out.push(film);
-    }
-    for (const film of remoteSorted) {
-      const id = filmId(film);
-      if (!id || seen.has(id)) continue;
-      seen.add(id);
-      out.push(film);
-    }
-    return appendSessionStashToSearchHits(out, query);
+    return appendSessionStashToSearchHits(display, query);
   }
 
   function filmsByTmdbIds(ids, pool) {
@@ -11109,7 +11103,7 @@
   }
 
   function applyMovieRemoteSearchHits(query, localSnapshot, tmdbRows) {
-    const remote = (tmdbRows || []).map(fromTmdbMovie).filter((film) => film && film.title);
+    const remote = tmdbRowsToFilms(tmdbRows);
     state.searchHits = mergeRemoteTitleSearchHits(remote, query, localSnapshot);
     rememberMovieSearchHits(remote);
     state.searchStatus = state.searchHits.length ? "ok" : "empty";
@@ -11133,8 +11127,6 @@
 
   async function runMovieSearchExtraPages(query, seq, extraSeq, pages) {
     if (seq !== searchSeq || extraSeq !== movieSearchExtraSeq) return;
-    const found = titleSearchLocal(query);
-    const localSnapshot = found.ranked;
     const prior = (state.searchHits || []).slice();
     const controller = new AbortController();
     movieSearchExtraController = controller;
@@ -11154,11 +11146,9 @@
         }
         const data = await fetchMovieSearchPage(query, page, controller.signal);
         if (seq !== searchSeq || extraSeq !== movieSearchExtraSeq) return;
-        const page1Hit = cachedMovieSearchPage(query, 1);
-        const p1len = page1Hit && page1Hit.results ? page1Hit.results.length : 0;
-        const plannedMax = Math.max(1, ...[1].concat(movieSearchExtraPages(query, p1len)), ...pages);
-        const merged = mergedMovieSearchTmdbResults(query, plannedMax);
-        applyMovieRemoteSearchHits(query, localSnapshot, merged);
+        const extraFilms = tmdbRowsToFilms(data.results);
+        appendUniqueSearchFilms(extraFilms);
+        rememberMovieSearchHits(extraFilms);
         setSearchTransientHint(false);
         clearSearchRetryTimer();
         paintSearchHitsReady();
@@ -11351,9 +11341,8 @@
     const page1Cached = cachedMovieSearchPage(query, 1);
     if (page1Cached) {
       const p1count = (page1Cached.results || []).length;
-      const planned = [1].concat(movieSearchExtraPages(query, p1count));
-      const merged = mergedMovieSearchTmdbResults(query, Math.max(...planned));
-      applyMovieRemoteSearchHits(query, localSnapshot, merged);
+      applyMovieRemoteSearchHits(query, localSnapshot, page1Cached.results);
+      appendCachedMovieSearchExtraPages(query, p1count);
       setSearchTransientHint(false);
       clearSearchRetryTimer();
       paintSearchHitsReady();
@@ -11368,8 +11357,7 @@
       if (seq !== searchSeq) return;
       movieSearchFetchController = null;
       const p1count = (data.results || []).length;
-      const merged = mergedMovieSearchTmdbResults(query, 1);
-      applyMovieRemoteSearchHits(query, localSnapshot, merged);
+      applyMovieRemoteSearchHits(query, localSnapshot, data.results);
       setSearchTransientHint(false);
       clearSearchRetryTimer();
       scheduleMovieSearchExtraPages(query, seq, p1count);

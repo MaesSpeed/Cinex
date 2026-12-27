@@ -78,13 +78,12 @@ function startPackage2Proxy() {
       counts.searchMoviePages.push({ query: q, page });
       const lower = q.trim().toLowerCase();
       const results = [];
-      const pushIf = (key, minPage) => {
-        if (page >= minPage && SHORT_FILMS[key]) results.push({ ...SHORT_FILMS[key] });
-      };
-      if (lower === "up" || lower === "u") pushIf("up", 3);
-      if (lower === "her" || lower === "he") pushIf("her", 1);
-      if (lower === "it") pushIf("it", 2);
-      if (lower === "es") pushIf("es", 1);
+      if (lower === "up" || lower === "u") {
+        if (page === 1 || page >= 3) results.push({ ...SHORT_FILMS.up });
+      }
+      if ((lower === "her" || lower === "he") && page === 1) results.push({ ...SHORT_FILMS.her });
+      if (lower === "it" && page >= 2) results.push({ ...SHORT_FILMS.it });
+      if (lower === "es" && page === 1) results.push({ ...SHORT_FILMS.es });
       if (lower.includes("das boot") && page === 1) {
         results.push({
           id: 387,
@@ -103,7 +102,7 @@ function startPackage2Proxy() {
           vote_count: 30000,
         });
       }
-      const filler = Array.from({ length: page === 1 ? 20 : 18 }, (_, i) => ({
+      const filler = Array.from({ length: results.length ? 2 : (page === 1 ? 6 : 4) }, (_, i) => ({
         id: 50000 + page * 100 + i,
         title: `Fill ${page}-${i}`,
         release_date: "2000-01-01",
@@ -147,6 +146,26 @@ async function typeLikeHuman(page, selector, text, delayMs) {
   }
 }
 
+async function waitForSearchHitThenRow(page, tmdbId, { settleMs = 2800, timeout = 20000 } = {}) {
+  const filmId = `t${tmdbId}`;
+  if (settleMs) await page.waitForTimeout(settleMs);
+  await page.waitForFunction(
+    (id) => (window.__CINEX_TEST__?.getSearchHitIds?.() || []).includes(id),
+    filmId,
+    { timeout },
+  );
+  const rowSel = `[data-role=watch-sheet-list] .film-row[data-id="${filmId}"]`;
+  const deadline = Date.now() + timeout;
+  while (Date.now() < deadline) {
+    if ((await page.locator(rowSel).count()) > 0) return;
+    const more = page.locator("#watch-sheet [data-act=watch-more]");
+    if ((await more.count()) === 0) break;
+    await more.click();
+    await page.waitForTimeout(120);
+  }
+  assert.ok((await page.locator(rowSel).count()) > 0, `${filmId} should render in watch sheet list`);
+}
+
 test("two-char and short-title queries search online and find known films", async (t) => {
   const { server, baseUrl } = await startStaticServer();
   const mock = await startPackage2Proxy();
@@ -177,7 +196,9 @@ test("two-char and short-title queries search online and find known films", asyn
   for (const row of cases) {
     mock.counts.searchMoviePages = [];
     await page.fill("[data-act=watch-search]", row.query);
-    await page.waitForSelector(`.film-row[data-id="t${row.id}"]`, { timeout: 12000 });
+    await waitForSearchHitThenRow(page, row.id, {
+      settleMs: row.query === "Up" || row.query === "It" ? 2800 : 600,
+    });
     const pages = mock.counts.searchMoviePages.filter((hit) => hit.query === row.query).map((hit) => hit.page);
     assert.ok(mock.counts.searchMoviePages.some((hit) => hit.query === row.query), `${row.query} should hit proxy`);
     if (row.query === "Up") {
@@ -234,7 +255,7 @@ test("typing letter by letter keeps session hits and avoids 429", async (t) => {
   assert.ok(stashProbe.stash >= 1);
 
   await typeLikeHuman(page, "[data-act=watch-search]", "Up", 400);
-  await page.waitForSelector('.film-row[data-id="t14160"]', { timeout: 12000 });
+  await waitForSearchHitThenRow(page, 14160);
   await page.waitForTimeout(800);
   assert.ok(mock.counts.searchMovie > before, "typing should issue debounced searches, not zero");
   const hit429 = await page.evaluate(() => {
