@@ -8,10 +8,13 @@ export const REMOTE_FIXTURE = join(HERE, "remote-fixture.json");
 export const MAIN_BASELINE = join(HERE, "main-baseline.json");
 export const MAIN_COMMIT = "c19ee0c42fa1a54a11c015ffa6325de3926116f6";
 export const REAL_PROXY = "https://cinex-search.iammrspeed.workers.dev";
-export const SETTLE_MS = 1400;
+// Always-online search debounce (250ms) plus lazy extra pages (320ms) needs longer
+// than the old thin-triggered single page fetch.
+export const SETTLE_MS = 2800;
 
 export const PARITY_CASES = [
   { title: "Der König der Löwen", target: "t8587" },
+  { title: "Der Koenig der Loewen", target: "t8587" },
   { title: "Godfather", target: "t238" },
   { title: "Ziemlich beste Freunde", target: "t77338" },
   { title: "Gladiator", target: "t98" },
@@ -19,7 +22,19 @@ export const PARITY_CASES = [
   { title: "Oceans Eleven", target: "t161" },
   { title: "Schindlers Liste", target: "t424" },
   { title: "Fast und Furious", target: "t13804" },
+  { title: "Fast and Furious 7", target: "t168259" },
+  { title: "Mission Impossible 2", target: "t955" },
+  { title: "Herr der Ringe", target: "t120" },
   { title: "Große Freiheit", target: "t835975" },
+  { title: "Titanic", target: "t597" },
+  { title: "Das Boot", target: "t387" },
+];
+
+export const EXACT_TITLE_LIFT_CASES = [
+  { query: "Up", targets: ["t14160"] },
+  { query: "It", targets: ["t346364"] },
+  { query: "Es", targets: ["t346364", "t49046"] },
+  { query: "Her", targets: ["t152601"] },
 ];
 
 const MIME = {
@@ -130,7 +145,16 @@ export function startReplayProxy(fixture, { record = false } = {}) {
       const recorded = await fetchRealOnce(key);
       if (recorded) fixture[key] = recorded;
     }
-    const hit = fixture[key];
+    let hit = fixture[key];
+    if (!hit && key.startsWith("/search/movie")) {
+      const u = new URL(`http://host${key}`);
+      const page = u.searchParams.get("page");
+      if (page && page !== "1") {
+        res.writeHead(200, headers);
+        res.end(JSON.stringify({ results: [] }));
+        return;
+      }
+    }
     if (!hit) {
       counts.missing.push(key);
       res.writeHead(404, headers);
@@ -152,16 +176,37 @@ async function loginTester(page, baseUrl, proxyBase) {
   await page.evaluate(() => localStorage.clear());
   await page.reload({ waitUntil: "load" });
   await page.evaluate((proxy) => { window.SEARCH_PROXY = proxy; }, proxyBase);
+  await page.waitForSelector("[data-act=login-name]", { timeout: 60000 });
   await page.fill("[data-act=login-name]", "Test");
   await page.fill("[data-act=login-pass]", "1234");
   await page.click("[data-act=auth-submit]");
   await page.waitForSelector("[data-act=pick-profile]");
   await page.click('[data-act=pick-profile][data-id="tester"]');
   await page.waitForSelector(".list-toolbar");
+  await page.waitForFunction(
+    () => (window.__CINEX_TEST__?.titleSearchLocal("Die").ranked.length || 0) > 20,
+    { timeout: 60000 },
+  );
 }
 
-// Types the title letter by letter in a fresh session and records the rendered
-// result rows after each keystroke has settled.
+async function expandWatchSheetList(page) {
+  await page.evaluate(async () => {
+    const api = window.__CINEX_TEST__;
+    const targetLen = () => (api?.getSearchHitIds?.() || []).length;
+    for (let n = 0; n < 20; n += 1) {
+      const hits = targetLen();
+      const shown = document.querySelectorAll("[data-role=watch-sheet-list] .film-row[data-id]").length;
+      if (hits && shown >= hits) return;
+      const more = document.querySelector("#watch-sheet [data-act=watch-more]");
+      if (!more) return;
+      more.click();
+      await new Promise((done) => setTimeout(done, 60));
+    }
+  });
+}
+
+// Types the title letter by letter in a fresh session and records search hit order
+// after debounce and lazy extra pages have settled.
 export async function sweepTitle(browser, baseUrl, proxyBase, title, settleMs = SETTLE_MS) {
   const context = await browser.newContext({ viewport: { width: 375, height: 667 }, hasTouch: true, isMobile: true });
   const page = await context.newPage();
@@ -174,12 +219,27 @@ export async function sweepTitle(browser, baseUrl, proxyBase, title, settleMs = 
       const prefix = title.slice(0, i);
       await page.fill("[data-act=watch-search]", prefix);
       await page.waitForTimeout(settleMs);
-      const rows = await page.evaluate(() => [
-        ...document.querySelectorAll("[data-role=watch-sheet-list] .film-row[data-id]"),
-      ].map((el) => el.dataset.id));
+      await expandWatchSheetList(page);
+      const rows = await page.evaluate(() => window.__CINEX_TEST__?.getSearchHitIds?.() || []);
       steps.push({ prefix, rows });
     }
     return steps;
+  } finally {
+    await context.close();
+  }
+}
+
+export async function sweepExactTitleLift(browser, baseUrl, proxyBase, query, settleMs = SETTLE_MS) {
+  const context = await browser.newContext({ viewport: { width: 375, height: 667 }, hasTouch: true, isMobile: true });
+  const page = await context.newPage();
+  try {
+    await loginTester(page, baseUrl, proxyBase);
+    await page.waitForTimeout(1500);
+    await page.click('[data-act="watch-search-open"]');
+    await page.fill("[data-act=watch-search]", query);
+    await page.waitForTimeout(settleMs);
+    await expandWatchSheetList(page);
+    return await page.evaluate(() => window.__CINEX_TEST__?.getSearchHitIds?.() || []);
   } finally {
     await context.close();
   }

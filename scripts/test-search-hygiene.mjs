@@ -4,14 +4,20 @@ import hygiene from "../search-hygiene.js";
 
 const {
   SEARCH_MIN_QUERY_LEN,
+  SEARCH_SHORT_SINGLE_WORD_MAX,
   SEARCH_TRANSIENT_HINT,
   remoteSearchCacheKey,
+  remoteSearchPageCacheKey,
   remoteSearchAllowed,
+  isShortSingleWordMovieQuery,
+  movieSearchExtraPages,
   isTransientSearchError,
   isWorkerRateBlocked,
   shouldRetryTransientSearch,
   getSearchCacheEntry,
   putSearchCacheEntry,
+  foldSearch,
+  foldSearchMatch,
 } = hygiene;
 
 test("remoteSearchAllowed enforces minimum query length", () => {
@@ -59,4 +65,23 @@ test("search result cache stores and returns entries", () => {
 test("transient hint text is stable german copy", () => {
   assert.match(SEARCH_TRANSIENT_HINT, /überlastet/);
   assert.match(SEARCH_TRANSIENT_HINT, /aktualisiert/);
+});
+
+test("foldSearchMatch treats German digraphs like umlauts", () => {
+  assert.equal(foldSearchMatch("Koenig"), foldSearchMatch("König"));
+  assert.equal(foldSearchMatch("Loewen"), foldSearchMatch("Löwen"));
+  assert.notEqual(foldSearchMatch("Koenig"), foldSearch("Konig"));
+});
+
+test("short single-word queries plan extra TMDB pages", () => {
+  assert.equal(SEARCH_SHORT_SINGLE_WORD_MAX, 5);
+  assert.equal(isShortSingleWordMovieQuery("Up"), true);
+  assert.equal(isShortSingleWordMovieQuery("Das Boot"), false);
+  assert.deepEqual(movieSearchExtraPages("Her", 20), [2, 3]);
+  assert.deepEqual(movieSearchExtraPages("Inception", 20), []);
+  assert.deepEqual(movieSearchExtraPages("Herr der Ringe", 15), [2]);
+  assert.notEqual(
+    remoteSearchPageCacheKey("/search/movie", "Up", 2),
+    remoteSearchPageCacheKey("/search/movie", "Up", 1),
+  );
 });

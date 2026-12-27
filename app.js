@@ -15,6 +15,18 @@
     || ((err) => !!(err && (err.status === 429 || err.name === "AbortError")));
   const getSearchCacheEntry = SearchHygiene.getSearchCacheEntry || (() => null);
   const putSearchCacheEntry = SearchHygiene.putSearchCacheEntry || (() => {});
+  const foldSearchMatch = SearchHygiene.foldSearchMatch
+    || ((value) => {
+      const s = String(value || "").toLowerCase()
+        .replace(/ä/g, "ae").replace(/ö/g, "oe").replace(/ü/g, "ue").replace(/ß/g, "ss");
+      return foldSearch(s);
+    });
+  const remoteSearchPageCacheKey = SearchHygiene.remoteSearchPageCacheKey
+    || ((path, query, page) => `${remoteSearchCacheKey(path, query)}|page=${page}`);
+  const movieSearchExtraPages = SearchHygiene.movieSearchExtraPages || (() => []);
+  const isShortSingleWordMovieQuery = SearchHygiene.isShortSingleWordMovieQuery || (() => false);
+  const SEARCH_MOVIE_PAGE_SIZE = SearchHygiene.SEARCH_MOVIE_PAGE_SIZE || 20;
+  const SEARCH_MOVIE_EXTRA_DEBOUNCE_MS = 320;
 
   const GENRE_CHIPS = [
     "Komödie", "Action", "Drama", "Thriller", "Horror", "Sci-Fi",
@@ -445,6 +457,13 @@
       movieSearchFetchController.abort();
       movieSearchFetchController = null;
     }
+    if (movieSearchExtraController) {
+      movieSearchExtraController.abort();
+      movieSearchExtraController = null;
+    }
+    window.clearTimeout(movieSearchExtraTimer);
+    movieSearchExtraTimer = 0;
+    movieSearchExtraSeq += 1;
   }
 
   function abortSeriesSearchFetch() {
@@ -556,6 +575,9 @@
   const seriesSearchCache = new Map();
   const searchSessionFilms = new Map();
   let movieSearchFetchController = null;
+  let movieSearchExtraTimer = 0;
+  let movieSearchExtraSeq = 0;
+  let movieSearchExtraController = null;
   let seriesSearchFetchController = null;
   let searchRetryTimer = 0;
   let searchRetryKind = "";
@@ -1158,6 +1180,11 @@
       });
     };
     list.addEventListener("scroll", searchEnrichScrollHandler, { passive: true });
+  }
+
+  function paintSearchHitsReady() {
+    paintWatchSheetList({ skipSearchEnrichSchedule: true });
+    if (state.searchStatus !== "loading" && !searchEnrichTimer) scheduleSettledSearchEnrich();
   }
 
   function scheduleSettledSearchEnrich() {
@@ -9344,6 +9371,111 @@
     return score;
   }
 
+  function searchMatchTexts(texts) {
+    return (texts || []).map((t) => foldSearchMatch(t));
+  }
+
+  function filmSearchStashTitleTexts(film) {
+    return uniqueAliasList([
+      film && film.title,
+      film && film.original_title,
+      film && film.originalTitle,
+      film && film.name,
+    ].filter(Boolean));
+  }
+
+  function filmExactTitleTexts(film) {
+    return uniqueAliasList([
+      film && film.title,
+      film && film.original_title,
+      film && film.originalTitle,
+      film && film.name,
+    ].filter(Boolean));
+  }
+
+  function exactTitleMatchKind(film, query) {
+    const q = foldSearchMatch(String(query || "").trim());
+    if (!q) return -1;
+    const fields = filmExactTitleTexts(film);
+    let titleKind = -1;
+    for (const raw of fields) {
+      if (foldSearchMatch(raw) !== q) continue;
+      if (foldSearchMatch(film && film.original_title) === q
+        || foldSearchMatch(film && film.originalTitle) === q) {
+        return 0;
+      }
+      titleKind = 1;
+    }
+    return titleKind;
+  }
+
+  function filmHasExactTitleMatch(film, query) {
+    return exactTitleMatchKind(film, query) >= 0;
+  }
+
+  function exactLiftPriority(film, query) {
+    const q = foldSearchMatch(String(query || "").trim());
+    if (!q) return 9;
+    const title = foldSearchMatch(film && film.title);
+    const orig = foldSearchMatch(film && film.original_title) || foldSearchMatch(film && film.originalTitle);
+    if (orig === q && title && title !== q) return 0;
+    if (title === q && orig === q) return 1;
+    if (orig === q) return 2;
+    if (title === q) return 3;
+    return 4;
+  }
+
+  function compareExactTitleLift(a, b, query) {
+    const pa = exactLiftPriority(a, query);
+    const pb = exactLiftPriority(b, query);
+    if (pa !== pb) return pa - pb;
+    const scoredA = scoreSearchFilm(a, foldSearch(query));
+    const scoredB = scoreSearchFilm(b, foldSearch(query));
+    if (scoredA && scoredB) return compareSearchRows(scoredA, scoredB);
+    return filmRecognitionScore(b) - filmRecognitionScore(a);
+  }
+
+  // Short single-word queries (Up/Es/Her/It): lift remote exact-title hits ahead of locals.
+  function liftExactTitleMatches(films, query, localSnapshot) {
+    if (!isShortSingleWordMovieQuery(query)) return films || [];
+    const list = films || [];
+    if (!list.length) return list;
+    const localIds = new Set((localSnapshot || []).map((film) => filmId(film)));
+    const lifted = [];
+    const rest = [];
+    for (const film of list) {
+      if (filmHasExactTitleMatch(film, query) && !localIds.has(filmId(film))) {
+        lifted.push(film);
+      } else {
+        rest.push(film);
+      }
+    }
+    if (!lifted.length) return list;
+    lifted.sort((a, b) => compareExactTitleLift(a, b, query));
+    return lifted.concat(rest);
+  }
+
+  function scoreSearchFilmStash(film, query) {
+    if (!film) return null;
+    const q = foldSearchMatch(query);
+    if (!q) return null;
+    const titleKind = bestFieldMatchKind(searchMatchTexts(filmSearchStashTitleTexts(film)), q);
+    const aliasKind = bestFieldMatchKind(searchMatchTexts(filmAliases(film) || []), q);
+    let rank = -1;
+    if (titleKind === 0) rank = 0;
+    else if (titleKind === 1) rank = 1;
+    else if (titleKind === 2) rank = 2;
+    else if (aliasKind >= 0 && aliasKind <= 2) rank = 3;
+    else if (titleKind === 4 || aliasKind === 4) rank = 4;
+    else return null;
+    const multi = q.split(/\s+/).filter(Boolean).length > 1;
+    if (!multi && (rank === 1 || rank === 2)) rank = 2;
+    const exactTitle = titleKind === 0;
+    const minutes = filmMinutesOf(film);
+    if (!exactTitle && minutes > 0 && minutes <= SEARCH_SHORT_MAX) return null;
+    return { film, rank, exactTitle, minutes, canonical: canonicalFranchiseScore(film) };
+  }
+
   function scoreSearchFilm(film, q) {
     if (!film || !q) return null;
     const titleKind = bestFieldMatchKind(filmSearchTitleTexts(film), q);
@@ -9481,7 +9613,7 @@
     for (const film of searchSessionFilms.values()) {
       const id = filmId(film);
       if (!id || seen.has(id)) continue;
-      if (!scoreSearchFilm(film, q)) continue;
+      if (!scoreSearchFilmStash(film, query)) continue;
       extra.push(film);
       seen.add(id);
     }
@@ -9489,17 +9621,73 @@
     return base.concat(rankSearchFilms(extra, query));
   }
 
-  function mergeRemoteTitleSearchHits(remote, query, localSnapshot) {
-    const local = localSnapshot || rankSearchFilms(allKnownFilms(), query);
-    const merged = [];
-    const seen = new Set();
-    for (const film of local.concat(remote || [])) {
+  function dedupeAppendFilms(base, extra) {
+    const seen = new Set((base || []).map((film) => filmId(film)));
+    const out = (base || []).slice();
+    for (const film of extra || []) {
+      if (!film || !film.title) continue;
       const id = filmId(film);
       if (!id || seen.has(id)) continue;
       seen.add(id);
-      merged.push(film);
+      out.push(film);
     }
-    return appendSessionStashToSearchHits(rankSearchFilms(merged, query, true), query);
+    return out;
+  }
+
+  function appendUniqueSearchFilms(films) {
+    if (!films || !films.length) return;
+    const query = String(state.watchSearch || "").trim();
+    state.searchHits = dedupeAppendFilms(state.searchHits, films);
+    if (query) {
+      const localSnapshot = titleSearchLocal(query).ranked;
+      state.searchHits = liftExactTitleMatches(state.searchHits, query, localSnapshot);
+    }
+  }
+
+  function tmdbRowsToFilms(rows) {
+    return (rows || []).map(fromTmdbMovie).filter((film) => film && film.title);
+  }
+
+  function appendCachedMovieSearchExtraPages(query, page1ResultCount) {
+    if (!shouldFetchMovieSearchExtraPages(query)) return [];
+    const extraPages = movieSearchExtraPages(query, page1ResultCount);
+    if (!extraPages.length) return [];
+    const rows = [];
+    for (const page of extraPages) {
+      const hit = cachedMovieSearchPage(query, page);
+      if (hit && hit.results) rows.push(...hit.results);
+    }
+    const films = tmdbRowsToFilms(rows);
+    if (films.length) {
+      appendUniqueSearchFilms(films);
+      rememberMovieSearchHits(films);
+    }
+    return films;
+  }
+
+  function stashFilmsForSearchRank(query) {
+    const rows = [];
+    for (const film of searchSessionFilms.values()) {
+      if (scoreSearchFilmStash(film, query)) rows.push(film);
+    }
+    return rows;
+  }
+
+  function mergeRemoteTitleSearchHits(remote, query, localSnapshot) {
+    const local = localSnapshot || rankSearchFilms(allKnownFilms(), query);
+    const remoteFilms = (remote || []).filter((film) => film && film.title);
+    let merged = dedupeAppendFilms(local, remoteFilms);
+    if (foldSearch(query).replace(/\s+/g, "").length <= 4) {
+      merged = dedupeAppendFilms(merged, stashFilmsForSearchRank(query));
+    }
+    let display;
+    if (remoteFilms.length && localTitleSearchIsThin(local, query)) {
+      display = rankSearchFilms(merged, query, true);
+    } else {
+      display = merged;
+    }
+    display = appendSessionStashToSearchHits(display, query);
+    return liftExactTitleMatches(display, query, local);
   }
 
   function filmsByTmdbIds(ids, pool) {
@@ -9812,12 +10000,13 @@
     return films.map((film) => renderSearchResultRow(film)).join("");
   }
 
-  function paintWatchSheetList() {
+  function paintWatchSheetList(options) {
     if (!watchSheetEl || !state.watchSheet) return;
     const list = watchSheetEl.querySelector("[data-role=watch-sheet-list]");
     if (!list) return;
     const scrollTop = list.scrollTop;
     const films = watchSheetFilms();
+    const skipSearchEnrich = !!(options && options.skipSearchEnrichSchedule);
     unbindWatchMoreSentinel();
     list.innerHTML = renderWatchSheetRows(films) + renderWatchMore(watchSheetHasMore());
     list.scrollTop = scrollTop;
@@ -9825,10 +10014,10 @@
     observeListPostersSoon(list);
     if (!isSerienListsMode()) enrichListCast(films);
     bindWatchMoreSentinel();
-    if (state.watchSheet === "search" && state.searchStatus !== "loading" && !isSerienListsMode()) {
+    if (!skipSearchEnrich && state.watchSheet === "search" && state.searchStatus !== "loading" && !isSerienListsMode()) {
       scheduleSettledSearchEnrich();
     }
-    if (state.watchSheet === "search" && state.searchStatus !== "loading" && isSerienListsMode()) {
+    if (!skipSearchEnrich && state.watchSheet === "search" && state.searchStatus !== "loading" && isSerienListsMode()) {
       scheduleSettledSeriesSearchEnrich();
     }
   }
@@ -10958,6 +11147,136 @@
     paintSimilarList();
   }
 
+  function wantMovieRemoteSearch(query) {
+    return remoteSearchAvailable() && remoteSearchAllowed(query);
+  }
+
+  function movieSearchPageCacheKey(query, page) {
+    return remoteSearchPageCacheKey("/search/movie", query, page);
+  }
+
+  function cachedMovieSearchPage(query, page) {
+    return getSearchCacheEntry(movieSearchCache, movieSearchPageCacheKey(query, page));
+  }
+
+  function rememberMovieSearchPage(query, page, data) {
+    putSearchCacheEntry(movieSearchCache, movieSearchPageCacheKey(query, page), data);
+  }
+
+  function mergedMovieSearchTmdbResults(query, maxPage) {
+    const all = [];
+    const seen = new Set();
+    const limit = Math.max(1, Number(maxPage) || 1);
+    for (let p = 1; p <= limit; p += 1) {
+      const hit = cachedMovieSearchPage(query, p);
+      if (!hit) break;
+      for (const row of hit.results || []) {
+        const id = row && row.id;
+        if (!id || seen.has(id)) continue;
+        seen.add(id);
+        all.push(row);
+      }
+    }
+    return all;
+  }
+
+  async function fetchMovieSearchPage(query, page, signal) {
+    const cached = cachedMovieSearchPage(query, page);
+    if (cached) return cached;
+    const num = Number(page) || 1;
+    const params = num > 1 ? { query, page: num } : { query };
+    const data = await proxyFetch("/search/movie", params, signal ? { signal } : undefined);
+    rememberMovieSearchPage(query, page, data);
+    return data;
+  }
+
+  function finishMovieRemoteSearch(query, localSnapshot, localVisible, tmdbRows) {
+    const remote = tmdbRowsToFilms(tmdbRows);
+    rememberMovieSearchHits(remote);
+    if (!localTitleSearchIsThin(localSnapshot, query)) {
+      let display = dedupeAppendFilms(localSnapshot, remote);
+      display = appendSessionStashToSearchHits(display, query);
+      state.searchHits = liftExactTitleMatches(display, query, localSnapshot);
+      state.searchStatus = state.searchHits.length ? "ok" : "empty";
+      return;
+    }
+    state.searchHits = mergeRemoteTitleSearchHits(remote, query, localSnapshot);
+    state.searchStatus = state.searchHits.length ? "ok" : "empty";
+  }
+
+  function applyMovieRemoteSearchHits(query, localSnapshot, tmdbRows) {
+    finishMovieRemoteSearch(query, localSnapshot, titleSearchLocal(query).visible, tmdbRows);
+  }
+
+  function shouldFetchMovieSearchExtraPages(query) {
+    if (!isShortSingleWordMovieQuery(query)) return false;
+    const compact = foldSearch(query).replace(/\s+/g, "");
+    if (compact.length > 3) return false;
+    const ranked = titleSearchLocal(query).ranked;
+    if (compact.length <= 2) return true;
+    return localTitleSearchIsThin(ranked, query);
+  }
+
+  function scheduleMovieSearchExtraPages(query, seq, page1ResultCount) {
+    if (!shouldFetchMovieSearchExtraPages(query)) return;
+    const extra = movieSearchExtraPages(query, page1ResultCount);
+    if (!extra.length) return;
+    const planned = [1].concat(extra);
+    if (planned.every((p) => cachedMovieSearchPage(query, p))) return;
+    window.clearTimeout(movieSearchExtraTimer);
+    movieSearchExtraSeq += 1;
+    const extraSeq = movieSearchExtraSeq;
+    movieSearchExtraTimer = window.setTimeout(() => {
+      movieSearchExtraTimer = 0;
+      if (seq !== searchSeq || extraSeq !== movieSearchExtraSeq) return;
+      if (String(state.watchSearch || "").trim() !== query) return;
+      runMovieSearchExtraPages(query, seq, extraSeq, extra);
+    }, SEARCH_MOVIE_EXTRA_DEBOUNCE_MS);
+  }
+
+  async function runMovieSearchExtraPages(query, seq, extraSeq, pages) {
+    if (seq !== searchSeq || extraSeq !== movieSearchExtraSeq) return;
+    const prior = (state.searchHits || []).slice();
+    const controller = new AbortController();
+    movieSearchExtraController = controller;
+    try {
+      for (const page of pages) {
+        if (seq !== searchSeq || extraSeq !== movieSearchExtraSeq) return;
+        if (String(state.watchSearch || "").trim() !== query) return;
+        if (cachedMovieSearchPage(query, page)) continue;
+        if (workerBudgetBlocked()) {
+          const remain = pages.filter((p) => p >= page && !cachedMovieSearchPage(query, p));
+          scheduleAfterWorkerRateLimit(() => {
+            if (seq === searchSeq && extraSeq === movieSearchExtraSeq && remain.length) {
+              runMovieSearchExtraPages(query, seq, extraSeq, remain);
+            }
+          });
+          return;
+        }
+        const data = await fetchMovieSearchPage(query, page, controller.signal);
+        if (seq !== searchSeq || extraSeq !== movieSearchExtraSeq) return;
+        const extraFilms = tmdbRowsToFilms(data.results);
+        appendUniqueSearchFilms(extraFilms);
+        rememberMovieSearchHits(extraFilms);
+        setSearchTransientHint(false);
+        clearSearchRetryTimer();
+        paintSearchHitsReady();
+        const count = (data.results || []).length;
+        if (!isShortSingleWordMovieQuery(query) && count < SEARCH_MOVIE_PAGE_SIZE) break;
+      }
+    } catch (err) {
+      if (err && err.name === "AbortError") return;
+      if (transientSearchFailure(err)) {
+        if (prior.length > (state.searchHits || []).length) state.searchHits = prior;
+        state.searchStatus = state.searchHits.length ? "ok" : "empty";
+        setSearchTransientHint(true);
+        paintSearchHitsReady();
+      }
+    } finally {
+      if (movieSearchExtraController === controller) movieSearchExtraController = null;
+    }
+  }
+
   function scheduleTitleSearch(query) {
     window.clearTimeout(searchTimer);
     searchSeq += 1;
@@ -10986,14 +11305,16 @@
       const found = titleSearchLocal(q);
       const local = found.visible;
       state.searchHits = local;
-      const wantRemote = remoteSearchAvailable() && found.thin && remoteSearchAllowed(q);
+      const wantRemote = wantMovieRemoteSearch(q);
       if (!wantRemote) {
         state.searchStatus = local.length ? "ok" : "empty";
-        paintWatchSheetList();
+        paintWatchSheetList({ skipSearchEnrichSchedule: true });
+        if (state.searchStatus !== "loading") scheduleSettledSearchEnrich();
         return false;
       }
       state.searchStatus = local.length ? "ok" : "loading";
-      paintWatchSheetList();
+      paintWatchSheetList({ skipSearchEnrichSchedule: true });
+      if (state.searchStatus !== "loading") scheduleSettledSearchEnrich();
       return true;
     };
     if (!state.catalog.length) {
@@ -11119,38 +11440,36 @@
     const priorHits = (state.searchHits || []).slice();
     if (seq !== searchSeq) return;
     state.searchHits = local;
-    const wantRemote = remoteSearchAvailable() && found.thin && remoteSearchAllowed(query);
+    const wantRemote = wantMovieRemoteSearch(query);
     if (!wantRemote) {
       state.searchStatus = local.length ? "ok" : "empty";
       setSearchTransientHint(false);
-      paintWatchSheetList();
+      paintSearchHitsReady();
       return;
     }
-    const cacheKey = remoteSearchCacheKey("/search/movie", query);
-    const cached = getSearchCacheEntry(movieSearchCache, cacheKey);
-    if (cached) {
-      const remote = (cached.results || []).map(fromTmdbMovie).filter((film) => film && film.title);
-      state.searchHits = mergeRemoteTitleSearchHits(remote, query, localSnapshot);
-      rememberMovieSearchHits(remote);
-      state.searchStatus = state.searchHits.length ? "ok" : "empty";
+    const page1Cached = cachedMovieSearchPage(query, 1);
+    if (page1Cached) {
+      const p1count = (page1Cached.results || []).length;
+      finishMovieRemoteSearch(query, localSnapshot, local, page1Cached.results);
+      appendCachedMovieSearchExtraPages(query, p1count);
       setSearchTransientHint(false);
-      paintWatchSheetList();
+      clearSearchRetryTimer();
+      paintSearchHitsReady();
+      scheduleMovieSearchExtraPages(query, seq, p1count);
       return;
     }
     abortMovieSearchFetch();
     const controller = new AbortController();
     movieSearchFetchController = controller;
     try {
-      const data = await proxyFetch("/search/movie", { query }, { signal: controller.signal });
+      const data = await fetchMovieSearchPage(query, 1, controller.signal);
       if (seq !== searchSeq) return;
       movieSearchFetchController = null;
-      putSearchCacheEntry(movieSearchCache, cacheKey, data);
-      const remote = (data.results || []).map(fromTmdbMovie).filter((film) => film && film.title);
-      state.searchHits = mergeRemoteTitleSearchHits(remote, query, localSnapshot);
-      rememberMovieSearchHits(remote);
-      state.searchStatus = state.searchHits.length ? "ok" : "empty";
+      const p1count = (data.results || []).length;
+      finishMovieRemoteSearch(query, localSnapshot, local, data.results);
       setSearchTransientHint(false);
       clearSearchRetryTimer();
+      scheduleMovieSearchExtraPages(query, seq, p1count);
     } catch (err) {
       if (seq !== searchSeq) return;
       movieSearchFetchController = null;
@@ -11176,7 +11495,7 @@
       }
     }
     if (seq !== searchSeq) return;
-    paintWatchSheetList();
+    paintSearchHitsReady();
   }
 
   function filmWithPoster(film) {
@@ -16369,8 +16688,14 @@
       rememberFilm,
       rememberMovieSearchHits,
       mergeRemoteTitleSearchHits,
+      liftExactTitleMatches,
+      filmHasExactTitleMatch,
+      scoreSearchFilmStash,
       clearSearchSessionStash,
       titleSearchLocal,
+      wantMovieRemoteSearch,
+      movieSearchExtraPagesForTest: movieSearchExtraPages,
+      mergedMovieSearchTmdbResults,
       localTitleSearchIsThin: (hits, query) => localTitleSearchIsThin(hits, query),
       getSearchSessionStashSize() {
         return searchSessionFilms.size;

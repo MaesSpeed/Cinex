@@ -9,6 +9,8 @@
   var SEARCH_MIN_QUERY_LEN = 2;
   var SEARCH_TRANSIENT_HINT = "Suche kurz überlastet – Ergebnisse werden gleich aktualisiert";
   var SEARCH_CACHE_MAX = 48;
+  var SEARCH_SHORT_SINGLE_WORD_MAX = 5;
+  var SEARCH_MOVIE_PAGE_SIZE = 20;
 
   function foldSearch(value) {
     return String(value || "")
@@ -20,12 +22,41 @@
       .trim();
   }
 
+  // Session-stash matching: treat ae/oe/ue like ä/ö/ü so Koenig still matches König.
+  function foldSearchMatch(value) {
+    var s = String(value || "").toLowerCase();
+    s = s.replace(/ä/g, "ae").replace(/ö/g, "oe").replace(/ü/g, "ue").replace(/ß/g, "ss");
+    return foldSearch(s);
+  }
+
   // Only case and whitespace are folded: umlauts and punctuation reach TMDB
   // verbatim, so "König" and "Konig" may return different results.
   function remoteSearchCacheKey(path, query, lang, region) {
     var q = String(query || "").trim().replace(/\s+/g, " ").toLowerCase();
     var p = String(path || "").replace(/\/+$/, "") || "/";
     return p + "|" + String(lang || "de-DE") + "|" + String(region || "DE") + "|" + q;
+  }
+
+  function remoteSearchPageCacheKey(path, query, page, lang, region) {
+    var p = Number(page) || 1;
+    return remoteSearchCacheKey(path, query, lang, region) + "|page=" + p;
+  }
+
+  function isShortSingleWordMovieQuery(query) {
+    var folded = foldSearch(query);
+    var words = folded.split(/\s+/).filter(Boolean);
+    var compact = folded.replace(/\s+/g, "");
+    return words.length === 1 && compact.length >= SEARCH_MIN_QUERY_LEN
+      && compact.length <= SEARCH_SHORT_SINGLE_WORD_MAX;
+  }
+
+  function movieSearchExtraPages(query, page1ResultCount) {
+    var count = Number(page1ResultCount);
+    if (!Number.isFinite(count)) count = 0;
+    var thin = count > 0 && count < SEARCH_MOVIE_PAGE_SIZE;
+    if (isShortSingleWordMovieQuery(query)) return [2, 3];
+    if (thin) return [2];
+    return [];
   }
 
   function remoteSearchAllowed(query, minLen) {
@@ -84,8 +115,14 @@
     SEARCH_MIN_QUERY_LEN: SEARCH_MIN_QUERY_LEN,
     SEARCH_TRANSIENT_HINT: SEARCH_TRANSIENT_HINT,
     SEARCH_CACHE_MAX: SEARCH_CACHE_MAX,
+    SEARCH_SHORT_SINGLE_WORD_MAX: SEARCH_SHORT_SINGLE_WORD_MAX,
+    SEARCH_MOVIE_PAGE_SIZE: SEARCH_MOVIE_PAGE_SIZE,
     foldSearch: foldSearch,
+    foldSearchMatch: foldSearchMatch,
     remoteSearchCacheKey: remoteSearchCacheKey,
+    remoteSearchPageCacheKey: remoteSearchPageCacheKey,
+    isShortSingleWordMovieQuery: isShortSingleWordMovieQuery,
+    movieSearchExtraPages: movieSearchExtraPages,
     remoteSearchAllowed: remoteSearchAllowed,
     isTransientSearchError: isTransientSearchError,
     isWorkerRateBlocked: isWorkerRateBlocked,
